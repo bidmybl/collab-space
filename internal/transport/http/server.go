@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"net"
 	nethttp "net/http"
 	"time"
 
@@ -13,20 +12,39 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+type databasePinger interface {
+	Ping(context.Context) error
+}
+
+type redisPinger interface {
+	Ping(context.Context) error
+}
+
+type redisHealthChecker struct {
+	client *redis.Client
+}
+
+func (r redisHealthChecker) Ping(ctx context.Context) error {
+	return r.client.Ping(ctx).Err()
+}
+
 type Server struct {
 	server *nethttp.Server
-	db     *pgxpool.Pool
-	redis  *redis.Client
+	db     databasePinger
+	redis  redisPinger
 }
 
 func New(addr string, db *pgxpool.Pool, redisClient *redis.Client) *Server {
+	return newServer(addr, db, redisHealthChecker{client: redisClient})
+}
+
+func newServer(addr string, db databasePinger, redisClient redisPinger) *Server {
 	s := &Server{
 		db:    db,
 		redis: redisClient,
 	}
 
 	mux := nethttp.NewServeMux()
-
 	mux.HandleFunc("GET /health", s.health)
 	mux.HandleFunc("GET /ready", s.ready)
 
@@ -71,7 +89,7 @@ func (s *Server) ready(w nethttp.ResponseWriter, r *nethttp.Request) {
 		return
 	}
 
-	if err := s.redis.Ping(ctx).Err(); err != nil {
+	if err := s.redis.Ping(ctx); err != nil {
 		writeJSON(w, nethttp.StatusServiceUnavailable, map[string]string{
 			"status": "not ready",
 		})
@@ -90,10 +108,4 @@ func writeJSON(w nethttp.ResponseWriter, status int, data any) {
 	if err := json.NewEncoder(w).Encode(data); err != nil {
 		slog.Error("failed to write HTTP response", "error", err)
 	}
-}
-
-// Ensure the address is valid before starting the server.
-func validateAddr(addr string) error {
-	_, _, err := net.SplitHostPort(addr)
-	return err
 }

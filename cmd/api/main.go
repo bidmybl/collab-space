@@ -75,6 +75,7 @@ func run() error {
 		if err != nil {
 			return fmt.Errorf("http server: %w", err)
 		}
+
 	case <-ctx.Done():
 		slog.Info("shutdown signal received")
 	}
@@ -89,7 +90,13 @@ func run() error {
 		return fmt.Errorf("shutdown HTTP server: %w", err)
 	}
 
+	// Дожидаемся завершения горутины HTTP-сервера.
+	if err := <-serverErr; err != nil {
+		return fmt.Errorf("http server stopped unexpectedly: %w", err)
+	}
+
 	slog.Info("application stopped")
 
 	return nil
+
 }

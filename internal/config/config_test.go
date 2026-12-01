@@ -27,6 +27,7 @@ func TestLoad(t *testing.T) {
 				DatabaseURL: "postgres://localhost/collabspace",
 				RedisAddr:   "localhost:6379",
 				RedisDB:     0,
+				HTTPAddr:    ":8080",
 			},
 		},
 		{
@@ -36,12 +37,14 @@ func TestLoad(t *testing.T) {
 				"REDIS_ADDR":     "redis:6379",
 				"REDIS_PASSWORD": "secret",
 				"REDIS_DB":       "2",
+				"HTTP_ADDR":      "127.0.0.1:9000",
 			},
 			want: Config{
 				DatabaseURL:   "postgres://localhost/collabspace",
 				RedisAddr:     "redis:6379",
 				RedisPassword: "secret",
 				RedisDB:       2,
+				HTTPAddr:      "127.0.0.1:9000",
 			},
 		},
 		{
@@ -68,6 +71,7 @@ func TestLoad(t *testing.T) {
 			t.Setenv("REDIS_ADDR", "")
 			t.Setenv("REDIS_PASSWORD", "")
 			t.Setenv("REDIS_DB", "")
+			t.Setenv("HTTP_ADDR", "")
 
 			for key, value := range tt.env {
 				t.Setenv(key, value)
