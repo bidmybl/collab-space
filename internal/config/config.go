@@ -11,6 +11,7 @@ type Config struct {
 	RedisAddr     string
 	RedisPassword string
 	RedisDB       int
+	HTTPAddr      string
 }
 
 func Load() (Config, error) {
@@ -40,10 +41,16 @@ func Load() (Config, error) {
 		redisDB = parsed
 	}
 
+	httpAddr := os.Getenv("HTTP_ADDR")
+	if httpAddr == "" {
+		httpAddr = ":8080"
+	}
+
 	return Config{
 		DatabaseURL:   databaseURL,
 		RedisAddr:     redisAddr,
 		RedisPassword: redisPassword,
 		RedisDB:       redisDB,
+		HTTPAddr:      httpAddr,
 	}, nil
 }

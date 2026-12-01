@@ -12,6 +12,7 @@ import (
 	"github.com/bidmybl/collab-space/internal/config"
 	"github.com/bidmybl/collab-space/internal/platform/database"
 	redisclient "github.com/bidmybl/collab-space/internal/platform/redis"
+	httpserver "github.com/bidmybl/collab-space/internal/transport/http"
 )
 
 func main() {
@@ -61,9 +62,34 @@ func run() error {
 
 	slog.Info("redis connected")
 
-	<-ctx.Done()
+	server := httpserver.New(cfg.HTTPAddr, pool, redisClient)
 
-	slog.Info("shutting down application")
+	serverErr := make(chan error, 1)
+
+	go func() {
+		serverErr <- server.Start()
+	}()
+
+	select {
+	case err := <-serverErr:
+		if err != nil {
+			return fmt.Errorf("http server: %w", err)
+		}
+	case <-ctx.Done():
+		slog.Info("shutdown signal received")
+	}
+
+	shutdownCtx, shutdownCancel := context.WithTimeout(
+		context.Background(),
+		10*time.Second,
+	)
+	defer shutdownCancel()
+
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		return fmt.Errorf("shutdown HTTP server: %w", err)
+	}
+
+	slog.Info("application stopped")
 
 	return nil
 }
