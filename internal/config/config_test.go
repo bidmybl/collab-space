@@ -2,7 +2,10 @@ package config
 
 import (
 	"testing"
+	"time"
 )
+
+const testJWTSecret = "0123456789abcdef0123456789abcdef"
 
 func TestLoad(t *testing.T) {
 	tests := []struct {
@@ -12,45 +15,86 @@ func TestLoad(t *testing.T) {
 		wantErr bool
 	}{
 		{
-			name: "missing database url",
-			env: map[string]string{
-				"REDIS_ADDR": "localhost:6379",
-			},
-			wantErr: true,
-		},
-		{
-			name: "default redis config",
+			name: "default config",
 			env: map[string]string{
 				"DATABASE_URL": "postgres://localhost/collabspace",
+				"JWT_SECRET":   testJWTSecret,
 			},
 			want: Config{
 				DatabaseURL: "postgres://localhost/collabspace",
 				RedisAddr:   "localhost:6379",
 				RedisDB:     0,
 				HTTPAddr:    ":8080",
+				JWTSecret:   testJWTSecret,
+				JWTTTL:      15 * time.Minute,
 			},
 		},
 		{
-			name: "custom redis config",
+			name: "custom config",
 			env: map[string]string{
 				"DATABASE_URL":   "postgres://localhost/collabspace",
 				"REDIS_ADDR":     "redis:6379",
-				"REDIS_PASSWORD": "secret",
+				"REDIS_PASSWORD": "redis-secret",
 				"REDIS_DB":       "2",
 				"HTTP_ADDR":      "127.0.0.1:9000",
+				"JWT_SECRET":     testJWTSecret,
+				"JWT_TTL":        "30m",
 			},
 			want: Config{
 				DatabaseURL:   "postgres://localhost/collabspace",
 				RedisAddr:     "redis:6379",
-				RedisPassword: "secret",
+				RedisPassword: "redis-secret",
 				RedisDB:       2,
 				HTTPAddr:      "127.0.0.1:9000",
+				JWTSecret:     testJWTSecret,
+				JWTTTL:        30 * time.Minute,
 			},
+		},
+		{
+			name: "missing database url",
+			env: map[string]string{
+				"JWT_SECRET": testJWTSecret,
+			},
+			wantErr: true,
+		},
+		{
+			name: "missing jwt secret",
+			env: map[string]string{
+				"DATABASE_URL": "postgres://localhost/collabspace",
+			},
+			wantErr: true,
+		},
+		{
+			name: "short jwt secret",
+			env: map[string]string{
+				"DATABASE_URL": "postgres://localhost/collabspace",
+				"JWT_SECRET":   "too-short",
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid jwt ttl",
+			env: map[string]string{
+				"DATABASE_URL": "postgres://localhost/collabspace",
+				"JWT_SECRET":   testJWTSecret,
+				"JWT_TTL":      "invalid",
+			},
+			wantErr: true,
+		},
+		{
+			name: "non-positive jwt ttl",
+			env: map[string]string{
+				"DATABASE_URL": "postgres://localhost/collabspace",
+				"JWT_SECRET":   testJWTSecret,
+				"JWT_TTL":      "0s",
+			},
+			wantErr: true,
 		},
 		{
 			name: "invalid redis db",
 			env: map[string]string{
 				"DATABASE_URL": "postgres://localhost/collabspace",
+				"JWT_SECRET":   testJWTSecret,
 				"REDIS_DB":     "invalid",
 			},
 			wantErr: true,
@@ -59,6 +103,7 @@ func TestLoad(t *testing.T) {
 			name: "negative redis db",
 			env: map[string]string{
 				"DATABASE_URL": "postgres://localhost/collabspace",
+				"JWT_SECRET":   testJWTSecret,
 				"REDIS_DB":     "-1",
 			},
 			wantErr: true,
@@ -72,6 +117,8 @@ func TestLoad(t *testing.T) {
 			t.Setenv("REDIS_PASSWORD", "")
 			t.Setenv("REDIS_DB", "")
 			t.Setenv("HTTP_ADDR", "")
+			t.Setenv("JWT_SECRET", "")
+			t.Setenv("JWT_TTL", "")
 
 			for key, value := range tt.env {
 				t.Setenv(key, value)
