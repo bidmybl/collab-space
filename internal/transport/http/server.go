@@ -29,24 +29,37 @@ func (r redisHealthChecker) Ping(ctx context.Context) error {
 }
 
 type Server struct {
-	server *nethttp.Server
-	db     databasePinger
-	redis  redisPinger
+	server      *nethttp.Server
+	db          databasePinger
+	redis       redisPinger
+	userService userRegistrar
 }
 
-func New(addr string, db *pgxpool.Pool, redisClient *redis.Client) *Server {
-	return newServer(addr, db, redisHealthChecker{client: redisClient})
+func New(
+	addr string,
+	db *pgxpool.Pool,
+	redisClient *redis.Client,
+	userService userRegistrar,
+) *Server {
+	return newServer(addr, db, redisHealthChecker{client: redisClient}, userService)
 }
 
-func newServer(addr string, db databasePinger, redisClient redisPinger) *Server {
+func newServer(
+	addr string,
+	db databasePinger,
+	redisClient redisPinger,
+	userService userRegistrar,
+) *Server {
 	s := &Server{
-		db:    db,
-		redis: redisClient,
+		db:          db,
+		redis:       redisClient,
+		userService: userService,
 	}
 
 	mux := nethttp.NewServeMux()
 	mux.HandleFunc("GET /health", s.health)
 	mux.HandleFunc("GET /ready", s.ready)
+	mux.HandleFunc("POST /api/v1/auth/register", s.register)
 
 	s.server = &nethttp.Server{
 		Addr:              addr,

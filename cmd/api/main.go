@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bidmybl/collab-space/internal/config"
+	"github.com/bidmybl/collab-space/internal/features/users"
 	"github.com/bidmybl/collab-space/internal/platform/database"
 	redisclient "github.com/bidmybl/collab-space/internal/platform/redis"
 	httpserver "github.com/bidmybl/collab-space/internal/transport/http"
@@ -62,7 +63,15 @@ func run() error {
 
 	slog.Info("redis connected")
 
-	server := httpserver.New(cfg.HTTPAddr, pool, redisClient)
+	userRepository := users.NewPostgresRepository(pool)
+	userService := users.NewService(userRepository)
+
+	server := httpserver.New(
+		cfg.HTTPAddr,
+		pool,
+		redisClient,
+		userService,
+	)
 
 	serverErr := make(chan error, 1)
 
