@@ -15,6 +15,7 @@ var (
 	ErrInvalidEmail       = errors.New("invalid email")
 	ErrInvalidPassword    = errors.New("invalid password")
 	ErrInvalidDisplayName = errors.New("invalid display name")
+	ErrInvalidCredentials = errors.New("invalid email or password")
 )
 
 type userRepository interface {
@@ -71,6 +72,46 @@ func (s *Service) Register(
 	}
 
 	user.PasswordHash = ""
+	return user, nil
+}
+
+func (s *Service) Login(
+	ctx context.Context,
+	email string,
+	password string,
+) (User, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+
+	if err := validateEmail(email); err != nil {
+		return User{}, ErrInvalidCredentials
+	}
+
+	if password == "" || len([]byte(password)) > 72 {
+		return User{}, ErrInvalidCredentials
+	}
+
+	user, err := s.repo.GetByEmail(ctx, email)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return User{}, ErrInvalidCredentials
+		}
+
+		return User{}, fmt.Errorf("get user by email: %w", err)
+	}
+
+	if err := bcrypt.CompareHashAndPassword(
+		[]byte(user.PasswordHash),
+		[]byte(password),
+	); err != nil {
+		if errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
+			return User{}, ErrInvalidCredentials
+		}
+
+		return User{}, fmt.Errorf("compare password hash: %w", err)
+	}
+
+	user.PasswordHash = ""
+
 	return user, nil
 }
 

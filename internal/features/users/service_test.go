@@ -10,7 +10,8 @@ import (
 )
 
 type fakeUserRepository struct {
-	createFunc func(ctx context.Context, email, passwordHash, displayName string) (User, error)
+	createFunc     func(ctx context.Context, email, passwordHash, displayName string) (User, error)
+	getByEmailFunc func(ctx context.Context, email string) (User, error)
 }
 
 func (f *fakeUserRepository) Create(
@@ -24,8 +25,15 @@ func (f *fakeUserRepository) GetByID(ctx context.Context, id string) (User, erro
 	return User{}, ErrNotFound
 }
 
-func (f *fakeUserRepository) GetByEmail(ctx context.Context, email string) (User, error) {
-	return User{}, ErrNotFound
+func (f *fakeUserRepository) GetByEmail(
+	ctx context.Context,
+	email string,
+) (User, error) {
+	if f.getByEmailFunc == nil {
+		return User{}, ErrNotFound
+	}
+
+	return f.getByEmailFunc(ctx, email)
 }
 
 func TestService_Register(t *testing.T) {
@@ -188,5 +196,143 @@ func TestService_Register_RepositoryError(t *testing.T) {
 
 	if !errors.Is(err, ErrEmailAlreadyExists) {
 		t.Fatalf("expected ErrEmailAlreadyExists, got %v", err)
+	}
+}
+
+func TestService_Login(t *testing.T) {
+	password := "correct-password"
+
+	passwordHash, err := bcrypt.GenerateFromPassword(
+		[]byte(password),
+		bcrypt.DefaultCost,
+	)
+	if err != nil {
+		t.Fatalf("hash password: %v", err)
+	}
+
+	var gotEmail string
+
+	repo := &fakeUserRepository{
+		getByEmailFunc: func(
+			ctx context.Context,
+			email string,
+		) (User, error) {
+			gotEmail = email
+
+			return User{
+				ID:           "user-123",
+				Email:        email,
+				PasswordHash: string(passwordHash),
+				DisplayName:  "Alice",
+			}, nil
+		},
+	}
+
+	service := NewService(repo)
+
+	user, err := service.Login(
+		context.Background(),
+		" ALICE@EXAMPLE.COM ",
+		password,
+	)
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+
+	if gotEmail != "alice@example.com" {
+		t.Fatalf("expected normalized email, got %q", gotEmail)
+	}
+
+	if user.ID != "user-123" {
+		t.Fatalf("expected user ID user-123, got %q", user.ID)
+	}
+
+	if user.PasswordHash != "" {
+		t.Fatal("password hash must not be exposed")
+	}
+}
+
+func TestService_Login_InvalidCredentials(t *testing.T) {
+	passwordHash, err := bcrypt.GenerateFromPassword(
+		[]byte("correct-password"),
+		bcrypt.DefaultCost,
+	)
+	if err != nil {
+		t.Fatalf("hash password: %v", err)
+	}
+
+	tests := []struct {
+		name string
+		repo *fakeUserRepository
+	}{
+		{
+			name: "user not found",
+			repo: &fakeUserRepository{
+				getByEmailFunc: func(
+					context.Context,
+					string,
+				) (User, error) {
+					return User{}, ErrNotFound
+				},
+			},
+		},
+		{
+			name: "wrong password",
+			repo: &fakeUserRepository{
+				getByEmailFunc: func(
+					context.Context,
+					string,
+				) (User, error) {
+					return User{
+						ID:           "user-123",
+						PasswordHash: string(passwordHash),
+					}, nil
+				},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			service := NewService(tt.repo)
+
+			_, err := service.Login(
+				context.Background(),
+				"alice@example.com",
+				"wrong-password",
+			)
+
+			if !errors.Is(err, ErrInvalidCredentials) {
+				t.Fatalf(
+					"expected ErrInvalidCredentials, got %v",
+					err,
+				)
+			}
+		})
+	}
+}
+
+func TestService_Login_RepositoryError(t *testing.T) {
+	repoErr := errors.New("database unavailable")
+
+	repo := &fakeUserRepository{
+		getByEmailFunc: func(
+			context.Context,
+			string,
+		) (User, error) {
+			return User{}, repoErr
+		},
+	}
+
+	service := NewService(repo)
+
+	_, err := service.Login(
+		context.Background(),
+		"alice@example.com",
+		"correct-password",
+	)
+
+	if !errors.Is(err, repoErr) {
+		t.Fatalf("expected repository error, got %v", err)
 	}
 }
