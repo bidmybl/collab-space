@@ -49,7 +49,6 @@ func (s *Server) register(w nethttp.ResponseWriter, r *nethttp.Request) {
 		return
 	}
 
-	// Запрещаем несколько JSON-объектов в одном запросе.
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		writeJSON(w, nethttp.StatusBadRequest, map[string]string{
 			"error": "request must contain a single JSON object",
