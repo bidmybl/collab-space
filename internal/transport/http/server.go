@@ -8,6 +8,7 @@ import (
 	nethttp "net/http"
 	"time"
 
+	"github.com/bidmybl/collab-space/internal/features/auth"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 )
@@ -20,6 +21,17 @@ type redisPinger interface {
 	Ping(context.Context) error
 }
 
+type tokenManager interface {
+	Generate(userID string) (string, error)
+	Validate(tokenString string) (string, error)
+}
+
+type authenticator interface {
+	Issue(ctx context.Context, userID string) (auth.TokenPair, error)
+	Refresh(ctx context.Context, rawToken string) (auth.TokenPair, error)
+	Revoke(ctx context.Context, rawToken string) error
+}
+
 type redisHealthChecker struct {
 	client *redis.Client
 }
@@ -29,24 +41,62 @@ func (r redisHealthChecker) Ping(ctx context.Context) error {
 }
 
 type Server struct {
-	server *nethttp.Server
-	db     databasePinger
-	redis  redisPinger
+	server       *nethttp.Server
+	db           databasePinger
+	redis        redisPinger
+	userService  userAuthenticator
+	tokenManager tokenManager
+	authService  authenticator
 }
 
-func New(addr string, db *pgxpool.Pool, redisClient *redis.Client) *Server {
-	return newServer(addr, db, redisHealthChecker{client: redisClient})
+func New(
+	addr string,
+	db *pgxpool.Pool,
+	redisClient *redis.Client,
+	userService userAuthenticator,
+	tokenManager tokenManager,
+	authServices ...authenticator,
+) *Server {
+	return newServer(
+		addr,
+		db,
+		redisHealthChecker{client: redisClient},
+		userService,
+		tokenManager,
+		authServices...,
+	)
 }
 
-func newServer(addr string, db databasePinger, redisClient redisPinger) *Server {
+func newServer(
+	addr string,
+	db databasePinger,
+	redisClient redisPinger,
+	userService userAuthenticator,
+	tokenManager tokenManager,
+	authServices ...authenticator,
+) *Server {
 	s := &Server{
-		db:    db,
-		redis: redisClient,
+		db:           db,
+		redis:        redisClient,
+		userService:  userService,
+		tokenManager: tokenManager,
+	}
+
+	if len(authServices) > 0 {
+		s.authService = authServices[0]
 	}
 
 	mux := nethttp.NewServeMux()
 	mux.HandleFunc("GET /health", s.health)
 	mux.HandleFunc("GET /ready", s.ready)
+	mux.HandleFunc("POST /api/v1/auth/register", s.register)
+	mux.HandleFunc("POST /api/v1/auth/login", s.login)
+	mux.HandleFunc("POST /api/v1/auth/refresh", s.refresh)
+	mux.HandleFunc("POST /api/v1/auth/logout", s.logout)
+	mux.Handle(
+		"GET /api/v1/users/me",
+		s.authenticate(nethttp.HandlerFunc(s.currentUser)),
+	)
 
 	s.server = &nethttp.Server{
 		Addr:              addr,

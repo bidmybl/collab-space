@@ -10,6 +10,9 @@ import (
 	"time"
 
 	"github.com/bidmybl/collab-space/internal/config"
+	featureauth "github.com/bidmybl/collab-space/internal/features/auth"
+	"github.com/bidmybl/collab-space/internal/features/users"
+	jwtauth "github.com/bidmybl/collab-space/internal/platform/auth"
 	"github.com/bidmybl/collab-space/internal/platform/database"
 	redisclient "github.com/bidmybl/collab-space/internal/platform/redis"
 	httpserver "github.com/bidmybl/collab-space/internal/transport/http"
@@ -58,11 +61,57 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("initialize redis: %w", err)
 	}
-	defer redisClient.Close()
+	defer func() {
+		if err := redisClient.Close(); err != nil {
+			slog.Error("failed to close Redis client", "error", err)
+		}
+	}()
 
 	slog.Info("redis connected")
 
-	server := httpserver.New(cfg.HTTPAddr, pool, redisClient)
+	userRepository := users.NewPostgresRepository(pool)
+	userService := users.NewService(userRepository)
+
+	privateKeyPEM, err := os.ReadFile(cfg.JWTPrivateKeyPath)
+	if err != nil {
+		return fmt.Errorf("read JWT private key: %w", err)
+	}
+
+	publicKeyPEM, err := os.ReadFile(cfg.JWTPublicKeyPath)
+	if err != nil {
+		return fmt.Errorf("read JWT public key: %w", err)
+	}
+
+	jwtManager, err := jwtauth.NewJWTManager(
+		privateKeyPEM,
+		publicKeyPEM,
+		cfg.JWTTTL,
+	)
+	if err != nil {
+		return fmt.Errorf("initialize JWT manager: %w", err)
+	}
+
+	slog.Info("JWT manager initialized")
+
+	refreshTokenRepository := featureauth.NewPostgresRepository(pool)
+
+	refreshTokenService, err := featureauth.NewService(
+		refreshTokenRepository,
+		jwtManager,
+		30*24*time.Hour,
+	)
+	if err != nil {
+		return fmt.Errorf("initialize refresh token service: %w", err)
+	}
+
+	server := httpserver.New(
+		cfg.HTTPAddr,
+		pool,
+		redisClient,
+		userService,
+		jwtManager,
+		refreshTokenService,
+	)
 
 	serverErr := make(chan error, 1)
 
@@ -90,7 +139,6 @@ func run() error {
 		return fmt.Errorf("shutdown HTTP server: %w", err)
 	}
 
-	// Дожидаемся завершения горутины HTTP-сервера.
 	if err := <-serverErr; err != nil {
 		return fmt.Errorf("http server stopped unexpectedly: %w", err)
 	}
@@ -98,5 +146,4 @@ func run() error {
 	slog.Info("application stopped")
 
 	return nil
-
 }

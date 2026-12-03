@@ -4,20 +4,46 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"time"
 )
 
 type Config struct {
-	DatabaseURL   string
-	RedisAddr     string
-	RedisPassword string
-	RedisDB       int
-	HTTPAddr      string
+	DatabaseURL       string
+	RedisAddr         string
+	RedisPassword     string
+	RedisDB           int
+	HTTPAddr          string
+	JWTPrivateKeyPath string
+	JWTPublicKeyPath  string
+	JWTTTL            time.Duration
 }
 
 func Load() (Config, error) {
 	databaseURL, ok := os.LookupEnv("DATABASE_URL")
 	if !ok || databaseURL == "" {
 		return Config{}, fmt.Errorf("DATABASE_URL is required")
+	}
+
+	jwtPrivateKeyPath := os.Getenv("JWT_PRIVATE_KEY_PATH")
+	if jwtPrivateKeyPath == "" {
+		return Config{}, fmt.Errorf("JWT_PRIVATE_KEY_PATH is required")
+	}
+
+	jwtPublicKeyPath := os.Getenv("JWT_PUBLIC_KEY_PATH")
+	if jwtPublicKeyPath == "" {
+		return Config{}, fmt.Errorf("JWT_PUBLIC_KEY_PATH is required")
+	}
+
+	jwtTTL := 15 * time.Minute
+	if value := os.Getenv("JWT_TTL"); value != "" {
+		parsed, err := time.ParseDuration(value)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid JWT_TTL: %w", err)
+		}
+		if parsed <= 0 {
+			return Config{}, fmt.Errorf("JWT_TTL must be positive")
+		}
+		jwtTTL = parsed
 	}
 
 	redisAddr := os.Getenv("REDIS_ADDR")
@@ -33,11 +59,9 @@ func Load() (Config, error) {
 		if err != nil {
 			return Config{}, fmt.Errorf("invalid REDIS_DB: %w", err)
 		}
-
 		if parsed < 0 {
 			return Config{}, fmt.Errorf("REDIS_DB must be non-negative")
 		}
-
 		redisDB = parsed
 	}
 
@@ -47,10 +71,13 @@ func Load() (Config, error) {
 	}
 
 	return Config{
-		DatabaseURL:   databaseURL,
-		RedisAddr:     redisAddr,
-		RedisPassword: redisPassword,
-		RedisDB:       redisDB,
-		HTTPAddr:      httpAddr,
+		DatabaseURL:       databaseURL,
+		RedisAddr:         redisAddr,
+		RedisPassword:     redisPassword,
+		RedisDB:           redisDB,
+		HTTPAddr:          httpAddr,
+		JWTPrivateKeyPath: jwtPrivateKeyPath,
+		JWTPublicKeyPath:  jwtPublicKeyPath,
+		JWTTTL:            jwtTTL,
 	}, nil
 }

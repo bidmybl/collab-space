@@ -2,6 +2,7 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
     branches: [main]
 
@@ -11,6 +12,72 @@ permissions:
 jobs:
   test:
     name: Test and build
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:18.6-alpine
+        env:
+          POSTGRES_USER: collabspace
+          POSTGRES_PASSWORD: collabspace
+          POSTGRES_DB: collabspace_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U collabspace -d collabspace_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    env:
+      TEST_DATABASE_URL: postgresql://collabspace:collabspace@localhost:5432/collabspace_test?sslmode=disable
+      REDIS_ADDR: localhost:6379
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+
+      - name: Apply database schema
+        run: |
+          psql "$TEST_DATABASE_URL" \
+            -v ON_ERROR_STOP=1 \
+            -f migrations/000001_init_schema.up.sql \
+            -f migrations/000002_create_refresh_tokens.up.sql
+
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)"
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run tests
+        run: go test -race ./...
+
+      - name: Build
+        run: go build ./...
+
+  lint:
+    name: Lint
     runs-on: ubuntu-latest
 
     steps:
@@ -23,15 +90,8 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Check formatting
-        run: |
-          test -z "$(gofmt -l .)"
-
-      - name: Run go vet
-        run: go vet ./...
-
-      - name: Run tests
-        run: go test -race ./...
-
-      - name: Build
-        run: go build ./...
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15.0
+          args: --timeout=5m
