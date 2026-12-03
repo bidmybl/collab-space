@@ -9,6 +9,7 @@ import (
 	nethttp "net/http"
 	"time"
 
+	featureauth "github.com/bidmybl/collab-space/internal/features/auth"
 	"github.com/bidmybl/collab-space/internal/features/users"
 )
 
@@ -25,6 +26,7 @@ type userAuthenticator interface {
 		email string,
 		password string,
 	) (users.User, error)
+
 	GetByID(ctx context.Context, id string) (users.User, error)
 }
 
@@ -47,29 +49,46 @@ type loginRequest struct {
 	Password string `json:"password"`
 }
 
-type loginResponse struct {
-	AccessToken string `json:"access_token"`
-	TokenType   string `json:"token_type"`
+type refreshRequest struct {
+	RefreshToken string `json:"refresh_token"`
 }
 
-func (s *Server) register(w nethttp.ResponseWriter, r *nethttp.Request) {
+type logoutRequest struct {
+	RefreshToken string `json:"refresh_token"`
+}
+
+type loginResponse struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	TokenType    string `json:"token_type"`
+}
+
+func decodeJSON(w nethttp.ResponseWriter, r *nethttp.Request, dst any) bool {
 	r.Body = nethttp.MaxBytesReader(w, r.Body, 1<<20)
 
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 
-	var req registerRequest
-	if err := decoder.Decode(&req); err != nil {
+	if err := decoder.Decode(dst); err != nil {
 		writeJSON(w, nethttp.StatusBadRequest, map[string]string{
 			"error": "invalid request body",
 		})
-		return
+		return false
 	}
 
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		writeJSON(w, nethttp.StatusBadRequest, map[string]string{
 			"error": "request must contain a single JSON object",
 		})
+		return false
+	}
+
+	return true
+}
+
+func (s *Server) register(w nethttp.ResponseWriter, r *nethttp.Request) {
+	var req registerRequest
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -109,78 +128,126 @@ func (s *Server) register(w nethttp.ResponseWriter, r *nethttp.Request) {
 		return
 	}
 
-	response := userResponse{
+	writeJSON(w, nethttp.StatusCreated, userResponse{
 		ID:          user.ID,
 		Email:       user.Email,
 		DisplayName: user.DisplayName,
 		CreatedAt:   user.CreatedAt,
 		UpdatedAt:   user.UpdatedAt,
-	}
-
-	writeJSON(w, nethttp.StatusCreated, response)
+	})
 }
 
 func (s *Server) login(w nethttp.ResponseWriter, r *nethttp.Request) {
-	r.Body = nethttp.MaxBytesReader(w, r.Body, 1<<20)
-
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-
 	var req loginRequest
-	if err := decoder.Decode(&req); err != nil {
-		writeJSON(w, nethttp.StatusBadRequest, map[string]string{
-			"error": "invalid request body",
-		})
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		writeJSON(w, nethttp.StatusBadRequest, map[string]string{
-			"error": "request must contain a single JSON object",
-		})
-		return
-	}
-
-	if s.userService == nil || s.tokenManager == nil {
+	if s.userService == nil || s.authService == nil {
 		writeJSON(w, nethttp.StatusServiceUnavailable, map[string]string{
 			"error": "authentication service unavailable",
 		})
 		return
 	}
 
-	user, err := s.userService.Login(
-		r.Context(),
-		req.Email,
-		req.Password,
-	)
+	user, err := s.userService.Login(r.Context(), req.Email, req.Password)
 	if err != nil {
-		switch {
-		case errors.Is(err, users.ErrInvalidCredentials):
+		if errors.Is(err, users.ErrInvalidCredentials) {
 			writeJSON(w, nethttp.StatusUnauthorized, map[string]string{
 				"error": "invalid email or password",
 			})
-
-		default:
-			slog.Error("failed to authenticate user", "error", err)
-			writeJSON(w, nethttp.StatusInternalServerError, map[string]string{
-				"error": "internal server error",
-			})
+			return
 		}
-		return
-	}
 
-	accessToken, err := s.tokenManager.Generate(user.ID)
-	if err != nil {
-		slog.Error("failed to generate access token", "error", err)
+		slog.Error("failed to authenticate user", "error", err)
 		writeJSON(w, nethttp.StatusInternalServerError, map[string]string{
 			"error": "internal server error",
 		})
 		return
 	}
 
-	writeJSON(w, nethttp.StatusOK, loginResponse{
-		AccessToken: accessToken,
-		TokenType:   "Bearer",
+	pair, err := s.authService.Issue(r.Context(), user.ID)
+	if err != nil {
+		slog.Error("failed to issue token pair", "error", err)
+		writeJSON(w, nethttp.StatusInternalServerError, map[string]string{
+			"error": "internal server error",
+		})
+		return
+	}
+
+	writeJSON(w, nethttp.StatusOK, pair)
+}
+
+func (s *Server) refresh(w nethttp.ResponseWriter, r *nethttp.Request) {
+	var req refreshRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+
+	if s.authService == nil {
+		writeJSON(w, nethttp.StatusServiceUnavailable, map[string]string{
+			"error": "authentication service unavailable",
+		})
+		return
+	}
+
+	pair, err := s.authService.Refresh(r.Context(), req.RefreshToken)
+	if err != nil {
+		if errors.Is(err, featureauth.ErrInvalidRefreshToken) {
+			writeJSON(w, nethttp.StatusUnauthorized, map[string]string{
+				"error": "invalid refresh token",
+			})
+			return
+		}
+
+		if errors.Is(err, featureauth.ErrRefreshTokenReuse) {
+			slog.Warn("refresh token reuse detected")
+			writeJSON(w, nethttp.StatusUnauthorized, map[string]string{
+				"error": "refresh token reuse detected; session revoked",
+			})
+			return
+		}
+
+		slog.Error("failed to refresh token", "error", err)
+		writeJSON(w, nethttp.StatusInternalServerError, map[string]string{
+			"error": "internal server error",
+		})
+		return
+	}
+
+	writeJSON(w, nethttp.StatusOK, pair)
+}
+
+func (s *Server) logout(w nethttp.ResponseWriter, r *nethttp.Request) {
+	var req logoutRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+
+	if s.authService == nil {
+		writeJSON(w, nethttp.StatusServiceUnavailable, map[string]string{
+			"error": "authentication service unavailable",
+		})
+		return
+	}
+
+	if err := s.authService.Revoke(r.Context(), req.RefreshToken); err != nil {
+		if errors.Is(err, featureauth.ErrInvalidRefreshToken) {
+			writeJSON(w, nethttp.StatusUnauthorized, map[string]string{
+				"error": "invalid refresh token",
+			})
+			return
+		}
+
+		slog.Error("failed to revoke refresh token", "error", err)
+		writeJSON(w, nethttp.StatusInternalServerError, map[string]string{
+			"error": "internal server error",
+		})
+		return
+	}
+
+	writeJSON(w, nethttp.StatusOK, map[string]string{
+		"status": "logged out",
 	})
 }
 
@@ -192,6 +259,13 @@ func (s *Server) currentUser(
 	if !ok || userID == "" {
 		writeJSON(w, nethttp.StatusUnauthorized, map[string]string{
 			"error": "unauthorized",
+		})
+		return
+	}
+
+	if s.userService == nil {
+		writeJSON(w, nethttp.StatusServiceUnavailable, map[string]string{
+			"error": "user service unavailable",
 		})
 		return
 	}

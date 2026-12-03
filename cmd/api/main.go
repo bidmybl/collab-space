@@ -10,8 +10,9 @@ import (
 	"time"
 
 	"github.com/bidmybl/collab-space/internal/config"
+	featureauth "github.com/bidmybl/collab-space/internal/features/auth"
 	"github.com/bidmybl/collab-space/internal/features/users"
-	"github.com/bidmybl/collab-space/internal/platform/auth"
+	jwtauth "github.com/bidmybl/collab-space/internal/platform/auth"
 	"github.com/bidmybl/collab-space/internal/platform/database"
 	redisclient "github.com/bidmybl/collab-space/internal/platform/redis"
 	httpserver "github.com/bidmybl/collab-space/internal/transport/http"
@@ -81,7 +82,7 @@ func run() error {
 		return fmt.Errorf("read JWT public key: %w", err)
 	}
 
-	jwtManager, err := auth.NewJWTManager(
+	jwtManager, err := jwtauth.NewJWTManager(
 		privateKeyPEM,
 		publicKeyPEM,
 		cfg.JWTTTL,
@@ -92,12 +93,24 @@ func run() error {
 
 	slog.Info("JWT manager initialized")
 
+	refreshTokenRepository := featureauth.NewPostgresRepository(pool)
+
+	refreshTokenService, err := featureauth.NewService(
+		refreshTokenRepository,
+		jwtManager,
+		30*24*time.Hour,
+	)
+	if err != nil {
+		return fmt.Errorf("initialize refresh token service: %w", err)
+	}
+
 	server := httpserver.New(
 		cfg.HTTPAddr,
 		pool,
 		redisClient,
 		userService,
 		jwtManager,
+		refreshTokenService,
 	)
 
 	serverErr := make(chan error, 1)

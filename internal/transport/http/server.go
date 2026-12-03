@@ -8,6 +8,7 @@ import (
 	nethttp "net/http"
 	"time"
 
+	"github.com/bidmybl/collab-space/internal/features/auth"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 )
@@ -25,6 +26,12 @@ type tokenManager interface {
 	Validate(tokenString string) (string, error)
 }
 
+type authenticator interface {
+	Issue(ctx context.Context, userID string) (auth.TokenPair, error)
+	Refresh(ctx context.Context, rawToken string) (auth.TokenPair, error)
+	Revoke(ctx context.Context, rawToken string) error
+}
+
 type redisHealthChecker struct {
 	client *redis.Client
 }
@@ -39,6 +46,7 @@ type Server struct {
 	redis        redisPinger
 	userService  userAuthenticator
 	tokenManager tokenManager
+	authService  authenticator
 }
 
 func New(
@@ -47,6 +55,7 @@ func New(
 	redisClient *redis.Client,
 	userService userAuthenticator,
 	tokenManager tokenManager,
+	authServices ...authenticator,
 ) *Server {
 	return newServer(
 		addr,
@@ -54,6 +63,7 @@ func New(
 		redisHealthChecker{client: redisClient},
 		userService,
 		tokenManager,
+		authServices...,
 	)
 }
 
@@ -63,6 +73,7 @@ func newServer(
 	redisClient redisPinger,
 	userService userAuthenticator,
 	tokenManager tokenManager,
+	authServices ...authenticator,
 ) *Server {
 	s := &Server{
 		db:           db,
@@ -71,11 +82,17 @@ func newServer(
 		tokenManager: tokenManager,
 	}
 
+	if len(authServices) > 0 {
+		s.authService = authServices[0]
+	}
+
 	mux := nethttp.NewServeMux()
 	mux.HandleFunc("GET /health", s.health)
 	mux.HandleFunc("GET /ready", s.ready)
 	mux.HandleFunc("POST /api/v1/auth/register", s.register)
 	mux.HandleFunc("POST /api/v1/auth/login", s.login)
+	mux.HandleFunc("POST /api/v1/auth/refresh", s.refresh)
+	mux.HandleFunc("POST /api/v1/auth/logout", s.logout)
 	mux.Handle(
 		"GET /api/v1/users/me",
 		s.authenticate(nethttp.HandlerFunc(s.currentUser)),

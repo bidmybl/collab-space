@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	featureauth "github.com/bidmybl/collab-space/internal/features/auth"
 	"github.com/bidmybl/collab-space/internal/features/users"
 )
 
@@ -22,6 +23,33 @@ type fakeUserAuthenticator struct {
 type fakeTokenManager struct {
 	generateFunc func(string) (string, error)
 	validateFunc func(string) (string, error)
+}
+
+type fakeAuthenticator struct {
+	issueFunc   func(context.Context, string) (featureauth.TokenPair, error)
+	refreshFunc func(context.Context, string) (featureauth.TokenPair, error)
+	revokeFunc  func(context.Context, string) error
+}
+
+func (f fakeAuthenticator) Issue(
+	ctx context.Context,
+	userID string,
+) (featureauth.TokenPair, error) {
+	return f.issueFunc(ctx, userID)
+}
+
+func (f fakeAuthenticator) Refresh(
+	ctx context.Context,
+	rawToken string,
+) (featureauth.TokenPair, error) {
+	return f.refreshFunc(ctx, rawToken)
+}
+
+func (f fakeAuthenticator) Revoke(
+	ctx context.Context,
+	rawToken string,
+) error {
+	return f.revokeFunc(ctx, rawToken)
 }
 
 func (f fakeTokenManager) Generate(userID string) (string, error) {
@@ -266,12 +294,34 @@ func TestLogin(t *testing.T) {
 				}
 			}
 
+			var authService authenticator
+			if tt.tokenFn != nil {
+				authService = fakeAuthenticator{
+					issueFunc: func(
+						ctx context.Context,
+						userID string,
+					) (featureauth.TokenPair, error) {
+						accessToken, err := tt.tokenFn(userID)
+						if err != nil {
+							return featureauth.TokenPair{}, err
+						}
+
+						return featureauth.TokenPair{
+							AccessToken:  accessToken,
+							RefreshToken: "test-refresh-token",
+							TokenType:    "Bearer",
+						}, nil
+					},
+				}
+			}
+
 			server := newServer(
 				":8080",
 				fakeDatabase{},
 				fakeRedis{},
 				userService,
 				tokenGenerator,
+				authService,
 			)
 
 			req := httptest.NewRequest(
