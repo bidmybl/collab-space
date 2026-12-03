@@ -25,6 +25,7 @@ type userAuthenticator interface {
 		email string,
 		password string,
 	) (users.User, error)
+	GetByID(ctx context.Context, id string) (users.User, error)
 }
 
 type registerRequest struct {
@@ -140,7 +141,7 @@ func (s *Server) login(w nethttp.ResponseWriter, r *nethttp.Request) {
 		return
 	}
 
-	if s.userService == nil || s.tokenGenerator == nil {
+	if s.userService == nil || s.tokenManager == nil {
 		writeJSON(w, nethttp.StatusServiceUnavailable, map[string]string{
 			"error": "authentication service unavailable",
 		})
@@ -168,7 +169,7 @@ func (s *Server) login(w nethttp.ResponseWriter, r *nethttp.Request) {
 		return
 	}
 
-	accessToken, err := s.tokenGenerator.Generate(user.ID)
+	accessToken, err := s.tokenManager.Generate(user.ID)
 	if err != nil {
 		slog.Error("failed to generate access token", "error", err)
 		writeJSON(w, nethttp.StatusInternalServerError, map[string]string{
@@ -180,5 +181,42 @@ func (s *Server) login(w nethttp.ResponseWriter, r *nethttp.Request) {
 	writeJSON(w, nethttp.StatusOK, loginResponse{
 		AccessToken: accessToken,
 		TokenType:   "Bearer",
+	})
+}
+
+func (s *Server) currentUser(
+	w nethttp.ResponseWriter,
+	r *nethttp.Request,
+) {
+	userID, ok := r.Context().Value(userIDContextKey).(string)
+	if !ok || userID == "" {
+		writeJSON(w, nethttp.StatusUnauthorized, map[string]string{
+			"error": "unauthorized",
+		})
+		return
+	}
+
+	user, err := s.userService.GetByID(r.Context(), userID)
+	if err != nil {
+		if errors.Is(err, users.ErrNotFound) {
+			writeJSON(w, nethttp.StatusNotFound, map[string]string{
+				"error": "user not found",
+			})
+			return
+		}
+
+		slog.Error("failed to get current user", "error", err)
+		writeJSON(w, nethttp.StatusInternalServerError, map[string]string{
+			"error": "internal server error",
+		})
+		return
+	}
+
+	writeJSON(w, nethttp.StatusOK, userResponse{
+		ID:          user.ID,
+		Email:       user.Email,
+		DisplayName: user.DisplayName,
+		CreatedAt:   user.CreatedAt,
+		UpdatedAt:   user.UpdatedAt,
 	})
 }

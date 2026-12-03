@@ -148,3 +148,17 @@ func validateDisplayName(displayName string) error {
 
 	return nil
 }
+
+func (s *Service) GetByID(
+	ctx context.Context,
+	id string,
+) (User, error) {
+	user, err := s.repo.GetByID(ctx, id)
+	if err != nil {
+		return User{}, fmt.Errorf("get user by ID: %w", err)
+	}
+
+	user.PasswordHash = ""
+
+	return user, nil
+}

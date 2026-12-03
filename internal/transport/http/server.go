@@ -20,8 +20,9 @@ type redisPinger interface {
 	Ping(context.Context) error
 }
 
-type tokenGenerator interface {
+type tokenManager interface {
 	Generate(userID string) (string, error)
+	Validate(tokenString string) (string, error)
 }
 
 type redisHealthChecker struct {
@@ -33,11 +34,11 @@ func (r redisHealthChecker) Ping(ctx context.Context) error {
 }
 
 type Server struct {
-	server         *nethttp.Server
-	db             databasePinger
-	redis          redisPinger
-	userService    userAuthenticator
-	tokenGenerator tokenGenerator
+	server       *nethttp.Server
+	db           databasePinger
+	redis        redisPinger
+	userService  userAuthenticator
+	tokenManager tokenManager
 }
 
 func New(
@@ -45,14 +46,14 @@ func New(
 	db *pgxpool.Pool,
 	redisClient *redis.Client,
 	userService userAuthenticator,
-	tokenGenerator tokenGenerator,
+	tokenManager tokenManager,
 ) *Server {
 	return newServer(
 		addr,
 		db,
 		redisHealthChecker{client: redisClient},
 		userService,
-		tokenGenerator,
+		tokenManager,
 	)
 }
 
@@ -61,13 +62,13 @@ func newServer(
 	db databasePinger,
 	redisClient redisPinger,
 	userService userAuthenticator,
-	tokenGenerator tokenGenerator,
+	tokenManager tokenManager,
 ) *Server {
 	s := &Server{
-		db:             db,
-		redis:          redisClient,
-		userService:    userService,
-		tokenGenerator: tokenGenerator,
+		db:           db,
+		redis:        redisClient,
+		userService:  userService,
+		tokenManager: tokenManager,
 	}
 
 	mux := nethttp.NewServeMux()
@@ -75,6 +76,10 @@ func newServer(
 	mux.HandleFunc("GET /ready", s.ready)
 	mux.HandleFunc("POST /api/v1/auth/register", s.register)
 	mux.HandleFunc("POST /api/v1/auth/login", s.login)
+	mux.Handle(
+		"GET /api/v1/users/me",
+		s.authenticate(nethttp.HandlerFunc(s.currentUser)),
+	)
 
 	s.server = &nethttp.Server{
 		Addr:              addr,

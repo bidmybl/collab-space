@@ -16,14 +16,20 @@ import (
 type fakeUserAuthenticator struct {
 	registerFunc func(context.Context, string, string, string) (users.User, error)
 	loginFunc    func(context.Context, string, string) (users.User, error)
+	getByIDFunc  func(context.Context, string) (users.User, error)
 }
 
-type fakeTokenGenerator struct {
+type fakeTokenManager struct {
 	generateFunc func(string) (string, error)
+	validateFunc func(string) (string, error)
 }
 
-func (f fakeTokenGenerator) Generate(userID string) (string, error) {
+func (f fakeTokenManager) Generate(userID string) (string, error) {
 	return f.generateFunc(userID)
+}
+
+func (f fakeTokenManager) Validate(tokenString string) (string, error) {
+	return f.validateFunc(tokenString)
 }
 
 func (f fakeUserAuthenticator) Register(
@@ -38,6 +44,13 @@ func (f fakeUserAuthenticator) Login(
 	email, password string,
 ) (users.User, error) {
 	return f.loginFunc(ctx, email, password)
+}
+
+func (f fakeUserAuthenticator) GetByID(
+	ctx context.Context,
+	id string,
+) (users.User, error) {
+	return f.getByIDFunc(ctx, id)
 }
 
 func TestRegister(t *testing.T) {
@@ -246,9 +259,9 @@ func TestLogin(t *testing.T) {
 				}
 			}
 
-			var tokenGenerator tokenGenerator
+			var tokenGenerator tokenManager
 			if tt.tokenFn != nil {
-				tokenGenerator = fakeTokenGenerator{
+				tokenGenerator = fakeTokenManager{
 					generateFunc: tt.tokenFn,
 				}
 			}
