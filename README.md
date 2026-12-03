@@ -1,11 +1,281 @@
-# Collab Space
+# CollabSpace
 
-Платформа для совместной работы, написанная на языке Go.
+**CollabSpace** — backend-платформа для совместной работы над документами в общих рабочих пространствах. Проект разрабатывается на Go и исследует практические задачи backend engineering: аутентификацию, управление доступом, работу с PostgreSQL и Redis, конкурентный доступ к данным и real-time взаимодействие.
 
-Пользователи могут создавать общие рабочие пространства, управлять участниками и совместно работать над документами в режиме реального времени.
+> Учебный pet-проект для изучения production-oriented backend-разработки. Находится в активной разработке.
 
-Проект затрагивает такие аспекты, как бэкенд-разработка, WebSockets, распределенные системы и обмен данными в реальном времени.
+## Основные возможности
 
-**Стек:** Go, PostgreSQL, Redis, WebSockets, gRPC, Docker.
+### Реализовано
 
-*Учебный проект для портфолио. В настоящее время находится в стадии разработки.*
+- Регистрация пользователей и вход по email и паролю.
+- Хранение паролей в виде хешей.
+- JWT-аутентификация на основе RS256.
+- Access tokens с ограниченным временем жизни.
+- Refresh token rotation с обнаружением повторного использования токенов.
+- Отзыв refresh token family при выходе из аккаунта или обнаружении повторного использования.
+- Получение профиля текущего пользователя.
+- PostgreSQL-схема для пользователей, рабочих пространств, участников и документов.
+- Подключение PostgreSQL и Redis.
+- Docker Compose для локального окружения.
+- Healthcheck и readiness endpoints.
+- Автоматические тесты и CI pipeline.
+
+### В разработке
+
+- CRUD для рабочих пространств.
+- Приглашение участников и управление ролями.
+- CRUD для документов.
+- Контроль версий документов и обработка конкурентных изменений.
+- WebSocket-соединения для real-time взаимодействия.
+- Redis Pub/Sub и управление присутствием пользователей.
+- Разделение realtime-компонента на отдельный сервис при появлении архитектурной необходимости.
+
+## Технологический стек
+
+| Технология | Назначение |
+|---|---|
+| Go | Backend |
+| PostgreSQL | Основное постоянное хранилище |
+| Redis | Кэширование, Pub/Sub и временные данные в будущих realtime-сценариях |
+| pgx / pgxpool | Работа с PostgreSQL |
+| go-redis | Redis client |
+| JWT / RS256 | Аутентификация |
+| Docker / Docker Compose | Контейнеризация и локальное окружение |
+| golang-migrate | Миграции базы данных |
+| GitHub Actions | CI |
+| slog | Структурированное логирование |
+
+**Планируемые технологии:** WebSockets, NGINX и gRPC. Они будут добавляться по мере появления соответствующих задач, а не просто ради расширения стека.
+
+## Архитектура
+
+На текущем этапе проект построен как **modular monolith**. Это позволяет разделять ответственность между функциональными модулями, сохраняя простоту разработки и эксплуатации одного приложения.
+
+```text
+.
+├── cmd/
+│   └── api/                  # Точка входа приложения
+├── internal/
+│   ├── config/               # Конфигурация приложения
+│   ├── features/
+│   │   ├── auth/             # Refresh token lifecycle
+│   │   └── users/            # Пользователи и бизнес-логика
+│   ├── platform/
+│   │   ├── auth/             # JWT infrastructure
+│   │   ├── database/         # PostgreSQL connection pool
+│   │   └── redis/            # Redis client
+│   └── transport/
+│       └── http/             # HTTP server, handlers, middleware
+├── migrations/               # SQL migrations
+├── .github/workflows/        # CI workflows
+├── Dockerfile
+├── docker-compose.yml
+├── Makefile
+└── go.mod
+```
+
+### Основные архитектурные решения
+
+- **Modular monolith:** функциональные области изолированы внутри одного приложения.
+- **PostgreSQL как source of truth:** постоянные данные хранятся в реляционной базе.
+- **Redis как вспомогательная инфраструктура:** подключён на базовом уровне; дальнейшее применение предусмотрено для realtime-функциональности.
+- **Разделение слоёв:** HTTP transport, бизнес-логика, репозитории и инфраструктура не смешиваются в одном слое.
+- **Миграции:** изменения схемы базы данных версионируются и применяются последовательно.
+
+## Аутентификация
+
+Для управления сессиями используется пара токенов.
+
+| Параметр | Access token | Refresh token |
+|---|---|---|
+| Формат | JWT | Opaque random token |
+| Алгоритм | RS256 | CSPRNG |
+| Срок жизни | 15 минут | 30 дней |
+| Хранение | На стороне клиента | SHA-256 hash в PostgreSQL |
+| Назначение | Доступ к защищённым API | Получение новой пары токенов |
+
+Refresh tokens используют **rotation**: при обновлении старый токен помечается использованным, а вместо него создаётся новый. Повторное использование уже использованного токена приводит к отзыву всей связанной token family.
+
+JWT подписывается приватным RSA-ключом, а проверяется публичным. Access token не является зашифрованным: его claims доступны для чтения, поэтому чувствительные данные в них не помещаются.
+
+## HTTP API
+
+Текущая версия API предоставляет следующие endpoints:
+
+| Метод | Endpoint | Назначение | Доступ |
+|---|---|---|---|
+| `GET` | `/health` | Проверка работоспособности процесса | Public |
+| `GET` | `/ready` | Проверка готовности PostgreSQL и Redis | Public |
+| `POST` | `/api/v1/auth/register` | Регистрация пользователя | Public |
+| `POST` | `/api/v1/auth/login` | Вход и получение пары токенов | Public |
+| `POST` | `/api/v1/auth/refresh` | Обновление пары токенов | Public |
+| `POST` | `/api/v1/auth/logout` | Отзыв refresh token family | Public |
+| `GET` | `/api/v1/users/me` | Получение профиля текущего пользователя | Bearer token |
+
+Для защищённых endpoints используется заголовок:
+
+```http
+Authorization: Bearer <access_token>
+```
+
+Refresh token передаётся в JSON body запросов refresh и logout. Это текущий вариант для разработки и тестирования; браузерный сценарий с HttpOnly cookies и CSRF-защитой ещё не реализован.
+
+## Локальный запуск
+
+### Требования
+
+- Go 1.27.3+
+- Docker и Docker Compose
+- OpenSSL
+- Make
+- golang-migrate
+- golangci-lint
+
+### 1. Клонирование репозитория
+
+```bash
+git clone https://github.com/bidmybl/collab-space.git
+cd collab-space
+```
+
+### 2. Настройка окружения
+
+```bash
+cp .env.example .env
+```
+
+Укажи `POSTGRES_PASSWORD` в `.env`. Остальные параметры при необходимости можно настроить там же.
+
+### 3. Генерация JWT-ключей
+
+```bash
+mkdir -p secrets
+
+openssl genpkey \
+  -algorithm RSA \
+  -out secrets/jwt_private.pem \
+  -pkeyopt rsa_keygen_bits:2048
+
+openssl pkey \
+  -in secrets/jwt_private.pem \
+  -pubout \
+  -out secrets/jwt_public.pem
+```
+
+Приватный ключ не должен попадать в Git. Каталог `secrets/` исключён из репозитория.
+
+### 4. Запуск приложения
+
+```bash
+LOCAL_UID=$(id -u) LOCAL_GID=$(id -g) docker compose up -d --build
+```
+
+Docker Compose поднимет PostgreSQL и Redis, применит миграции и запустит API.
+
+После запуска API будет доступен по адресу:
+
+```text
+http://localhost:8080
+```
+
+Проверить состояние приложения:
+
+```bash
+curl http://localhost:8080/health
+curl http://localhost:8080/ready
+```
+
+### 5. Остановка
+
+```bash
+docker compose down
+```
+
+Для остановки с удалением persistent volume PostgreSQL:
+
+```bash
+docker compose down -v
+```
+
+**Внимание:** `-v` удаляет данные базы, сохранённые в Docker volume.
+
+## Миграции
+
+Для управления миграциями используется `golang-migrate`.
+
+```bash
+make migrate-up
+make migrate-down
+make migrate-version
+```
+
+Создание новой миграции:
+
+```bash
+make migrate-create name=create_something
+```
+
+Каждая миграция состоит из двух файлов:
+
+```text
+00000X_name.up.sql
+00000X_name.down.sql
+```
+
+## Тестирование и качество кода
+
+Локальный quality-check запускается одной командой:
+
+```bash
+make test
+```
+
+Она выполняет:
+
+1. `go fmt ./...`
+2. `go mod tidy`
+3. `go vet ./...`
+4. `golangci-lint run ./...`
+5. `go test ./...`
+6. `go test -race ./...`
+
+Интеграционные тесты используют PostgreSQL и Redis. Для тестовой базы данных необходимо настроить `TEST_DATABASE_URL` в `.env` и применить миграции:
+
+```bash
+make migrate-test-up
+```
+
+GitHub Actions дополнительно запускает форматирование, статический анализ, тесты с race detector и сборку приложения. Workflow срабатывает при push в `main` и при создании Pull Request в `main`.
+
+## Roadmap
+
+- [x] Базовая архитектура Go-приложения
+- [x] Конфигурация приложения
+- [x] PostgreSQL connection pool
+- [x] Redis client
+- [x] Базовая схема PostgreSQL
+- [x] Регистрация и аутентификация пользователей
+- [x] JWT RS256
+- [x] Refresh token rotation и reuse detection
+- [x] HTTP middleware и защищённый endpoint профиля
+- [x] Docker Compose и API healthchecks
+- [x] SQL migrations
+- [x] Unit и integration tests
+- [x] GitHub Actions CI
+- [ ] CRUD рабочих пространств
+- [ ] Участники, приглашения и RBAC
+- [ ] CRUD документов
+- [ ] Версионирование и конкурентное обновление документов
+- [ ] WebSocket transport
+- [ ] Redis Pub/Sub и presence
+- [ ] Real-time синхронизация документов
+- [ ] NGINX reverse proxy
+- [ ] Отдельный realtime gateway при необходимости
+- [ ] Frontend
+- [ ] Observability и deployment
+
+---
+
+**Status:** Active development  
+**Repository:** [github.com/bidmybl/collab-space](https://github.com/bidmybl/collab-space)
