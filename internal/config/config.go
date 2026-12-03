@@ -8,13 +8,14 @@ import (
 )
 
 type Config struct {
-	DatabaseURL   string
-	RedisAddr     string
-	RedisPassword string
-	RedisDB       int
-	HTTPAddr      string
-	JWTSecret     string
-	JWTTTL        time.Duration
+	DatabaseURL       string
+	RedisAddr         string
+	RedisPassword     string
+	RedisDB           int
+	HTTPAddr          string
+	JWTPrivateKeyPath string
+	JWTPublicKeyPath  string
+	JWTTTL            time.Duration
 }
 
 func Load() (Config, error) {
@@ -23,9 +24,14 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("DATABASE_URL is required")
 	}
 
-	jwtSecret := os.Getenv("JWT_SECRET")
-	if len(jwtSecret) < 32 {
-		return Config{}, fmt.Errorf("JWT_SECRET must be at least 32 bytes long")
+	jwtPrivateKeyPath := os.Getenv("JWT_PRIVATE_KEY_PATH")
+	if jwtPrivateKeyPath == "" {
+		return Config{}, fmt.Errorf("JWT_PRIVATE_KEY_PATH is required")
+	}
+
+	jwtPublicKeyPath := os.Getenv("JWT_PUBLIC_KEY_PATH")
+	if jwtPublicKeyPath == "" {
+		return Config{}, fmt.Errorf("JWT_PUBLIC_KEY_PATH is required")
 	}
 
 	jwtTTL := 15 * time.Minute
@@ -65,12 +71,13 @@ func Load() (Config, error) {
 	}
 
 	return Config{
-		DatabaseURL:   databaseURL,
-		RedisAddr:     redisAddr,
-		RedisPassword: redisPassword,
-		RedisDB:       redisDB,
-		HTTPAddr:      httpAddr,
-		JWTSecret:     jwtSecret,
-		JWTTTL:        jwtTTL,
+		DatabaseURL:       databaseURL,
+		RedisAddr:         redisAddr,
+		RedisPassword:     redisPassword,
+		RedisDB:           redisDB,
+		HTTPAddr:          httpAddr,
+		JWTPrivateKeyPath: jwtPrivateKeyPath,
+		JWTPublicKeyPath:  jwtPublicKeyPath,
+		JWTTTL:            jwtTTL,
 	}, nil
 }
