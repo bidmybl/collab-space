@@ -60,7 +60,11 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("initialize redis: %w", err)
 	}
-	defer redisClient.Close()
+	defer func() {
+		if err := redisClient.Close(); err != nil {
+			slog.Error("failed to close Redis client", "error", err)
+		}
+	}()
 
 	slog.Info("redis connected")
 

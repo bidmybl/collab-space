@@ -68,8 +68,8 @@ func NewJWTManager(
 		return nil, errors.New("JWT public key must be RSA")
 	}
 
-	if privateKey.PublicKey.E != publicKey.E ||
-		privateKey.PublicKey.N.Cmp(publicKey.N) != 0 {
+	if privateKey.E != publicKey.E ||
+		privateKey.N.Cmp(publicKey.N) != 0 {
 		return nil, errors.New("JWT public and private keys do not match")
 	}
 
