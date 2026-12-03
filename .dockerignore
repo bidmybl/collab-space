@@ -1,0 +1,17 @@
+.git
+.github
+
+.env
+.env.*
+!.env.example
+
+secrets/
+
+*.log
+*.out
+*.test
+coverage.*
+*.coverprofile
+
+bin/
+tmp/
