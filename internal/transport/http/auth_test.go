@@ -636,3 +636,236 @@ func TestCurrentUserEndpoint(t *testing.T) {
 		})
 	}
 }
+
+func TestRefreshEndpoint(t *testing.T) {
+	tests := []struct {
+		name       string
+		body       string
+		refreshFn  func(context.Context, string) (featureauth.TokenPair, error)
+		wantStatus int
+	}{
+		{
+			name: "successful refresh",
+			body: `{"refresh_token":"old-refresh-token"}`,
+			refreshFn: func(
+				_ context.Context,
+				token string,
+			) (featureauth.TokenPair, error) {
+				if token != "old-refresh-token" {
+					t.Errorf("unexpected refresh token: %q", token)
+				}
+
+				return featureauth.TokenPair{
+					AccessToken:  "new-access-token",
+					RefreshToken: "new-refresh-token",
+					TokenType:    "Bearer",
+				}, nil
+			},
+			wantStatus: http.StatusOK,
+		},
+		{
+			name: "invalid refresh token",
+			body: `{"refresh_token":"invalid-token"}`,
+			refreshFn: func(
+				context.Context,
+				string,
+			) (featureauth.TokenPair, error) {
+				return featureauth.TokenPair{}, featureauth.ErrInvalidRefreshToken
+			},
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
+			name: "refresh token reuse",
+			body: `{"refresh_token":"reused-token"}`,
+			refreshFn: func(
+				context.Context,
+				string,
+			) (featureauth.TokenPair, error) {
+				return featureauth.TokenPair{}, featureauth.ErrRefreshTokenReuse
+			},
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
+			name: "internal error",
+			body: `{"refresh_token":"valid-token"}`,
+			refreshFn: func(
+				context.Context,
+				string,
+			) (featureauth.TokenPair, error) {
+				return featureauth.TokenPair{}, errors.New("database connection lost")
+			},
+			wantStatus: http.StatusInternalServerError,
+		},
+		{
+			name:       "invalid JSON",
+			body:       `{"refresh_token":`,
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "unknown JSON field",
+			body:       `{"refresh_token":"token","admin":true}`,
+			wantStatus: http.StatusBadRequest,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var authService authenticator
+
+			if tt.refreshFn != nil {
+				authService = fakeAuthenticator{
+					refreshFunc: tt.refreshFn,
+				}
+			}
+
+			server := newServer(
+				":8080",
+				fakeDatabase{},
+				fakeRedis{},
+				nil,
+				nil,
+				authService,
+			)
+
+			req := httptest.NewRequest(
+				http.MethodPost,
+				"/api/v1/auth/refresh",
+				strings.NewReader(tt.body),
+			)
+			rec := httptest.NewRecorder()
+
+			server.server.Handler.ServeHTTP(rec, req)
+
+			if rec.Code != tt.wantStatus {
+				t.Fatalf(
+					"status = %d, want %d; body = %s",
+					rec.Code,
+					tt.wantStatus,
+					rec.Body.String(),
+				)
+			}
+
+			if tt.name == "successful refresh" {
+				var response featureauth.TokenPair
+
+				if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+					t.Fatalf("decode response: %v", err)
+				}
+
+				if response.AccessToken != "new-access-token" {
+					t.Errorf("unexpected access token: %q", response.AccessToken)
+				}
+
+				if response.RefreshToken != "new-refresh-token" {
+					t.Errorf("unexpected refresh token: %q", response.RefreshToken)
+				}
+
+				if response.TokenType != "Bearer" {
+					t.Errorf("token type = %q, want Bearer", response.TokenType)
+				}
+			}
+		})
+	}
+}
+
+func TestLogoutEndpoint(t *testing.T) {
+	tests := []struct {
+		name       string
+		body       string
+		revokeFn   func(context.Context, string) error
+		wantStatus int
+	}{
+		{
+			name: "successful logout",
+			body: `{"refresh_token":"valid-refresh-token"}`,
+			revokeFn: func(
+				_ context.Context,
+				token string,
+			) error {
+				if token != "valid-refresh-token" {
+					t.Errorf("unexpected refresh token: %q", token)
+				}
+
+				return nil
+			},
+			wantStatus: http.StatusOK,
+		},
+		{
+			name: "invalid refresh token",
+			body: `{"refresh_token":"invalid-token"}`,
+			revokeFn: func(context.Context, string) error {
+				return featureauth.ErrInvalidRefreshToken
+			},
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
+			name: "internal error",
+			body: `{"refresh_token":"valid-token"}`,
+			revokeFn: func(context.Context, string) error {
+				return errors.New("database connection lost")
+			},
+			wantStatus: http.StatusInternalServerError,
+		},
+		{
+			name:       "invalid JSON",
+			body:       `{"refresh_token":`,
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "unknown JSON field",
+			body:       `{"refresh_token":"token","admin":true}`,
+			wantStatus: http.StatusBadRequest,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var authService authenticator
+
+			if tt.revokeFn != nil {
+				authService = fakeAuthenticator{
+					revokeFunc: tt.revokeFn,
+				}
+			}
+
+			server := newServer(
+				":8080",
+				fakeDatabase{},
+				fakeRedis{},
+				nil,
+				nil,
+				authService,
+			)
+
+			req := httptest.NewRequest(
+				http.MethodPost,
+				"/api/v1/auth/logout",
+				strings.NewReader(tt.body),
+			)
+			rec := httptest.NewRecorder()
+
+			server.server.Handler.ServeHTTP(rec, req)
+
+			if rec.Code != tt.wantStatus {
+				t.Fatalf(
+					"status = %d, want %d; body = %s",
+					rec.Code,
+					tt.wantStatus,
+					rec.Body.String(),
+				)
+			}
+
+			if tt.name == "successful logout" {
+				var response map[string]string
+
+				if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+					t.Fatalf("decode response: %v", err)
+				}
+
+				if response["status"] != "logged out" {
+					t.Errorf("status = %q, want %q", response["status"], "logged out")
+				}
+			}
+		})
+	}
+}
