@@ -28,4 +28,4 @@ test:
 	go vet ./...; \
 	golangci-lint run ./...; \
 	go test ./...; \
-	go test -race ./...; \
+	go test -race ./...
