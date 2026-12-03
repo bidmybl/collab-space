@@ -11,6 +11,7 @@ import (
 
 	"github.com/bidmybl/collab-space/internal/config"
 	"github.com/bidmybl/collab-space/internal/features/users"
+	"github.com/bidmybl/collab-space/internal/platform/auth"
 	"github.com/bidmybl/collab-space/internal/platform/database"
 	redisclient "github.com/bidmybl/collab-space/internal/platform/redis"
 	httpserver "github.com/bidmybl/collab-space/internal/transport/http"
@@ -66,11 +67,33 @@ func run() error {
 	userRepository := users.NewPostgresRepository(pool)
 	userService := users.NewService(userRepository)
 
+	privateKeyPEM, err := os.ReadFile(cfg.JWTPrivateKeyPath)
+	if err != nil {
+		return fmt.Errorf("read JWT private key: %w", err)
+	}
+
+	publicKeyPEM, err := os.ReadFile(cfg.JWTPublicKeyPath)
+	if err != nil {
+		return fmt.Errorf("read JWT public key: %w", err)
+	}
+
+	jwtManager, err := auth.NewJWTManager(
+		privateKeyPEM,
+		publicKeyPEM,
+		cfg.JWTTTL,
+	)
+	if err != nil {
+		return fmt.Errorf("initialize JWT manager: %w", err)
+	}
+
+	slog.Info("JWT manager initialized")
+
 	server := httpserver.New(
 		cfg.HTTPAddr,
 		pool,
 		redisClient,
 		userService,
+		jwtManager,
 	)
 
 	serverErr := make(chan error, 1)

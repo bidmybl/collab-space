@@ -30,6 +30,7 @@ func TestHealth(t *testing.T) {
 		fakeDatabase{},
 		fakeRedis{},
 		nil,
+		nil,
 	)
 
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)
@@ -85,6 +86,7 @@ func TestReady(t *testing.T) {
 				":8080",
 				fakeDatabase{err: tt.databaseErr},
 				fakeRedis{err: tt.redisErr},
+				nil,
 				nil,
 			)
 

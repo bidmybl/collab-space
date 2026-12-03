@@ -13,15 +13,31 @@ import (
 	"github.com/bidmybl/collab-space/internal/features/users"
 )
 
-type fakeUserRegistrar struct {
+type fakeUserAuthenticator struct {
 	registerFunc func(context.Context, string, string, string) (users.User, error)
+	loginFunc    func(context.Context, string, string) (users.User, error)
 }
 
-func (f fakeUserRegistrar) Register(
+type fakeTokenGenerator struct {
+	generateFunc func(string) (string, error)
+}
+
+func (f fakeTokenGenerator) Generate(userID string) (string, error) {
+	return f.generateFunc(userID)
+}
+
+func (f fakeUserAuthenticator) Register(
 	ctx context.Context,
 	email, password, displayName string,
 ) (users.User, error) {
 	return f.registerFunc(ctx, email, password, displayName)
+}
+
+func (f fakeUserAuthenticator) Login(
+	ctx context.Context,
+	email, password string,
+) (users.User, error) {
+	return f.loginFunc(ctx, email, password)
 }
 
 func TestRegister(t *testing.T) {
@@ -108,10 +124,10 @@ func TestRegister(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var registrar userRegistrar
+			var registrar userAuthenticator
 
 			if tt.registerFn != nil {
-				registrar = fakeUserRegistrar{
+				registrar = fakeUserAuthenticator{
 					registerFunc: tt.registerFn,
 				}
 			}
@@ -121,6 +137,7 @@ func TestRegister(t *testing.T) {
 				fakeDatabase{},
 				fakeRedis{},
 				registrar,
+				nil,
 			)
 
 			req := httptest.NewRequest(
@@ -151,6 +168,128 @@ func TestRegister(t *testing.T) {
 				}
 				if response["id"] != "user-123" {
 					t.Fatalf("unexpected response ID: %v", response["id"])
+				}
+			}
+		})
+	}
+}
+
+func TestLogin(t *testing.T) {
+	tests := []struct {
+		name       string
+		body       string
+		loginFn    func(context.Context, string, string) (users.User, error)
+		tokenFn    func(string) (string, error)
+		wantStatus int
+	}{
+		{
+			name: "successful login",
+			body: `{"email":"alice@example.com","password":"correct-password"}`,
+			loginFn: func(
+				_ context.Context,
+				email, password string,
+			) (users.User, error) {
+				if email != "alice@example.com" {
+					t.Errorf("unexpected email: %q", email)
+				}
+				if password != "correct-password" {
+					t.Errorf("unexpected password")
+				}
+
+				return users.User{
+					ID:    "user-123",
+					Email: email,
+				}, nil
+			},
+			tokenFn: func(userID string) (string, error) {
+				if userID != "user-123" {
+					t.Errorf("unexpected user ID: %q", userID)
+				}
+				return "test-access-token", nil
+			},
+			wantStatus: http.StatusOK,
+		},
+		{
+			name: "invalid credentials",
+			body: `{"email":"alice@example.com","password":"wrong-password"}`,
+			loginFn: func(
+				context.Context,
+				string, string,
+			) (users.User, error) {
+				return users.User{}, users.ErrInvalidCredentials
+			},
+			tokenFn: func(string) (string, error) {
+				t.Fatal("token must not be generated")
+				return "", nil
+			},
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
+			name:       "invalid JSON",
+			body:       `{"email":`,
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "unknown JSON field",
+			body:       `{"email":"alice@example.com","password":"password","admin":true}`,
+			wantStatus: http.StatusBadRequest,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var userService userAuthenticator
+
+			if tt.loginFn != nil {
+				userService = fakeUserAuthenticator{
+					loginFunc: tt.loginFn,
+				}
+			}
+
+			var tokenGenerator tokenGenerator
+			if tt.tokenFn != nil {
+				tokenGenerator = fakeTokenGenerator{
+					generateFunc: tt.tokenFn,
+				}
+			}
+
+			server := newServer(
+				":8080",
+				fakeDatabase{},
+				fakeRedis{},
+				userService,
+				tokenGenerator,
+			)
+
+			req := httptest.NewRequest(
+				http.MethodPost,
+				"/api/v1/auth/login",
+				strings.NewReader(tt.body),
+			)
+			rec := httptest.NewRecorder()
+
+			server.server.Handler.ServeHTTP(rec, req)
+
+			if rec.Code != tt.wantStatus {
+				t.Fatalf(
+					"status = %d, want %d; body = %s",
+					rec.Code,
+					tt.wantStatus,
+					rec.Body.String(),
+				)
+			}
+
+			if tt.name == "successful login" {
+				var response loginResponse
+				if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+					t.Fatalf("decode response: %v", err)
+				}
+
+				if response.AccessToken != "test-access-token" {
+					t.Errorf("unexpected access token: %q", response.AccessToken)
+				}
+				if response.TokenType != "Bearer" {
+					t.Errorf("unexpected token type: %q", response.TokenType)
 				}
 			}
 		})
