@@ -308,3 +308,281 @@ func TestLogin(t *testing.T) {
 		})
 	}
 }
+
+func TestAuthenticate(t *testing.T) {
+	tests := []struct {
+		name           string
+		authHeader     string
+		tokenManager   tokenManager
+		wantStatus     int
+		wantUserID     string
+		wantNextCalled bool
+	}{
+		{
+			name:       "missing authorization header",
+			authHeader: "",
+			tokenManager: fakeTokenManager{
+				validateFunc: func(string) (string, error) {
+					t.Fatal("Validate must not be called")
+					return "", nil
+				},
+			},
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
+			name:       "malformed authorization header",
+			authHeader: "Basic some-token",
+			tokenManager: fakeTokenManager{
+				validateFunc: func(string) (string, error) {
+					t.Fatal("Validate must not be called")
+					return "", nil
+				},
+			},
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
+			name:       "invalid token",
+			authHeader: "Bearer invalid-token",
+			tokenManager: fakeTokenManager{
+				validateFunc: func(token string) (string, error) {
+					if token != "invalid-token" {
+						t.Errorf("unexpected token: %q", token)
+					}
+					return "", errors.New("invalid token")
+				},
+			},
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
+			name:       "valid token",
+			authHeader: "Bearer valid-token",
+			tokenManager: fakeTokenManager{
+				validateFunc: func(token string) (string, error) {
+					if token != "valid-token" {
+						t.Errorf("unexpected token: %q", token)
+					}
+					return "user-123", nil
+				},
+			},
+			wantStatus:     http.StatusOK,
+			wantUserID:     "user-123",
+			wantNextCalled: true,
+		},
+		{
+			name:         "token manager unavailable",
+			authHeader:   "Bearer valid-token",
+			tokenManager: nil,
+			wantStatus:   http.StatusServiceUnavailable,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := newServer(
+				":8080",
+				fakeDatabase{},
+				fakeRedis{},
+				nil,
+				tt.tokenManager,
+			)
+
+			nextCalled := false
+
+			next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				nextCalled = true
+
+				userID, ok := r.Context().Value(userIDContextKey).(string)
+				if !ok {
+					t.Fatal("user ID not found in request context")
+				}
+
+				if userID != tt.wantUserID {
+					t.Errorf("user ID = %q, want %q", userID, tt.wantUserID)
+				}
+
+				w.WriteHeader(http.StatusOK)
+			})
+
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			if tt.authHeader != "" {
+				req.Header.Set("Authorization", tt.authHeader)
+			}
+
+			rec := httptest.NewRecorder()
+
+			server.authenticate(next).ServeHTTP(rec, req)
+
+			if rec.Code != tt.wantStatus {
+				t.Errorf(
+					"status = %d, want %d; body = %s",
+					rec.Code,
+					tt.wantStatus,
+					rec.Body.String(),
+				)
+			}
+
+			if nextCalled != tt.wantNextCalled {
+				t.Errorf(
+					"next called = %v, want %v",
+					nextCalled,
+					tt.wantNextCalled,
+				)
+			}
+		})
+	}
+}
+
+func TestCurrentUserEndpoint(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name         string
+		authHeader   string
+		tokenManager tokenManager
+		getByIDFunc  func(context.Context, string) (users.User, error)
+		wantStatus   int
+		wantUserID   string
+	}{
+		{
+			name:       "missing authorization header",
+			authHeader: "",
+			tokenManager: fakeTokenManager{
+				validateFunc: func(string) (string, error) {
+					t.Fatal("Validate must not be called")
+					return "", nil
+				},
+			},
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
+			name:         "token manager unavailable",
+			authHeader:   "Bearer valid-token",
+			tokenManager: nil,
+			wantStatus:   http.StatusServiceUnavailable,
+		},
+		{
+			name:       "invalid token",
+			authHeader: "Bearer invalid-token",
+			tokenManager: fakeTokenManager{
+				validateFunc: func(string) (string, error) {
+					return "", errors.New("invalid token")
+				},
+			},
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
+			name:       "successful request",
+			authHeader: "Bearer valid-token",
+			tokenManager: fakeTokenManager{
+				validateFunc: func(string) (string, error) {
+					return "user-123", nil
+				},
+			},
+			getByIDFunc: func(_ context.Context, id string) (users.User, error) {
+				if id != "user-123" {
+					t.Errorf("unexpected user ID: %q", id)
+				}
+
+				return users.User{
+					ID:           id,
+					Email:        "alice@example.com",
+					DisplayName:  "Alice",
+					PasswordHash: "must-not-be-exposed",
+					CreatedAt:    now,
+					UpdatedAt:    now,
+				}, nil
+			},
+			wantStatus: http.StatusOK,
+			wantUserID: "user-123",
+		},
+		{
+			name:       "user not found",
+			authHeader: "Bearer valid-token",
+			tokenManager: fakeTokenManager{
+				validateFunc: func(string) (string, error) {
+					return "user-123", nil
+				},
+			},
+			getByIDFunc: func(context.Context, string) (users.User, error) {
+				return users.User{}, users.ErrNotFound
+			},
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name:       "internal service error",
+			authHeader: "Bearer valid-token",
+			tokenManager: fakeTokenManager{
+				validateFunc: func(string) (string, error) {
+					return "user-123", nil
+				},
+			},
+			getByIDFunc: func(context.Context, string) (users.User, error) {
+				return users.User{}, errors.New("database connection lost")
+			},
+			wantStatus: http.StatusInternalServerError,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var userService userAuthenticator
+
+			if tt.getByIDFunc != nil {
+				userService = fakeUserAuthenticator{
+					getByIDFunc: tt.getByIDFunc,
+				}
+			}
+
+			server := newServer(
+				":8080",
+				fakeDatabase{},
+				fakeRedis{},
+				userService,
+				tt.tokenManager,
+			)
+
+			req := httptest.NewRequest(
+				http.MethodGet,
+				"/api/v1/users/me",
+				nil,
+			)
+
+			if tt.authHeader != "" {
+				req.Header.Set("Authorization", tt.authHeader)
+			}
+
+			rec := httptest.NewRecorder()
+
+			server.server.Handler.ServeHTTP(rec, req)
+
+			if rec.Code != tt.wantStatus {
+				t.Fatalf(
+					"status = %d, want %d; body = %s",
+					rec.Code,
+					tt.wantStatus,
+					rec.Body.String(),
+				)
+			}
+
+			if tt.name == "successful request" {
+				var response map[string]any
+
+				if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+					t.Fatalf("decode response: %v", err)
+				}
+
+				if response["id"] != tt.wantUserID {
+					t.Errorf("response ID = %v, want %q", response["id"], tt.wantUserID)
+				}
+
+				if _, exists := response["password_hash"]; exists {
+					t.Error("response must not contain password_hash")
+				}
+
+				if _, exists := response["password"]; exists {
+					t.Error("response must not contain password")
+				}
+			}
+		})
+	}
+}
