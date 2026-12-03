@@ -412,3 +412,61 @@ func TestService_Revoke_InvalidToken(t *testing.T) {
 		t.Fatalf("error = %v, want ErrInvalidRefreshToken", err)
 	}
 }
+
+func TestService_Refresh_AccessTokenGenerationFailure(t *testing.T) {
+	oldTokenBytes := bytes.Repeat([]byte{4}, refreshTokenEntropy)
+	oldRawToken := base64.RawURLEncoding.EncodeToString(oldTokenBytes)
+
+	var (
+		gotNewHash  []byte
+		revokeCalls int
+	)
+
+	repo := &fakeRefreshTokenRepository{
+		rotateFunc: func(
+			_ context.Context,
+			_ []byte,
+			newTokenHash []byte,
+			_ time.Time,
+		) (RefreshToken, error) {
+			gotNewHash = append([]byte(nil), newTokenHash...)
+
+			return RefreshToken{
+				UserID:   "user-123",
+				FamilyID: "test-family",
+			}, nil
+		},
+		revokeFamilyFunc: func(
+			_ context.Context,
+			tokenHash []byte,
+		) error {
+			revokeCalls++
+
+			if !bytes.Equal(tokenHash, gotNewHash) {
+				t.Error("expected the new refresh token hash to be revoked")
+			}
+
+			return nil
+		},
+	}
+
+	tokenManager := fakeAccessTokenManager{
+		generateFunc: func(string) (string, error) {
+			return "", errors.New("signing failed")
+		},
+	}
+
+	service, err := NewService(repo, tokenManager, 30*24*time.Hour)
+	if err != nil {
+		t.Fatalf("create service: %v", err)
+	}
+
+	_, err = service.Refresh(context.Background(), oldRawToken)
+	if err == nil {
+		t.Fatal("expected an access token generation error")
+	}
+
+	if revokeCalls != 1 {
+		t.Fatalf("revoke calls = %d, want 1", revokeCalls)
+	}
+}
