@@ -39,7 +39,7 @@ func TestCreateWorkspace(t *testing.T) {
 	tests := []struct {
 		name             string
 		body             string
-		workspaceService workspaceCreator
+		workspaceService workspaceService
 		authHeader       string
 		wantStatus       int
 	}{

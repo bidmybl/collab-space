@@ -88,7 +88,7 @@ func NewWithWorkspaces(
 	userService userAuthenticator,
 	tokenManager tokenManager,
 	authService authenticator,
-	workspaceService workspaceCreator,
+	workspaceService workspaceService,
 ) *Server {
 	return newServerWithWorkspaces(
 		addr,
@@ -133,7 +133,7 @@ func newServerWithWorkspaces(
 	userService userAuthenticator,
 	tokenManager tokenManager,
 	authService authenticator,
-	workspaceService workspaceCreator,
+	workspaceService workspaceService,
 ) *Server {
 	s := &Server{
 		db:               db,
