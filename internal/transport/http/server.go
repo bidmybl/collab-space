@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bidmybl/collab-space/internal/features/auth"
+	"github.com/bidmybl/collab-space/internal/features/workspaces"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 )
@@ -32,6 +33,10 @@ type authenticator interface {
 	Revoke(ctx context.Context, rawToken string) error
 }
 
+type workspaceCreator interface {
+	Create(ctx context.Context, name, createdBy string) (workspaces.Workspace, error)
+}
+
 type redisHealthChecker struct {
 	client *redis.Client
 }
@@ -41,12 +46,13 @@ func (r redisHealthChecker) Ping(ctx context.Context) error {
 }
 
 type Server struct {
-	server       *nethttp.Server
-	db           databasePinger
-	redis        redisPinger
-	userService  userAuthenticator
-	tokenManager tokenManager
-	authService  authenticator
+	server           *nethttp.Server
+	db               databasePinger
+	redis            redisPinger
+	userService      userAuthenticator
+	tokenManager     tokenManager
+	authService      authenticator
+	workspaceService workspaceCreator
 }
 
 func New(
@@ -57,13 +63,40 @@ func New(
 	tokenManager tokenManager,
 	authServices ...authenticator,
 ) *Server {
-	return newServer(
+	var authService authenticator
+
+	if len(authServices) > 0 {
+		authService = authServices[0]
+	}
+
+	return NewWithWorkspaces(
+		addr,
+		db,
+		redisClient,
+		userService,
+		tokenManager,
+		authService,
+		nil,
+	)
+}
+
+func NewWithWorkspaces(
+	addr string,
+	db *pgxpool.Pool,
+	redisClient *redis.Client,
+	userService userAuthenticator,
+	tokenManager tokenManager,
+	authService authenticator,
+	workspaceService workspaceCreator,
+) *Server {
+	return newServerWithWorkspaces(
 		addr,
 		db,
 		redisHealthChecker{client: redisClient},
 		userService,
 		tokenManager,
-		authServices...,
+		authService,
+		workspaceService,
 	)
 }
 
@@ -75,15 +108,39 @@ func newServer(
 	tokenManager tokenManager,
 	authServices ...authenticator,
 ) *Server {
-	s := &Server{
-		db:           db,
-		redis:        redisClient,
-		userService:  userService,
-		tokenManager: tokenManager,
-	}
+	var authService authenticator
 
 	if len(authServices) > 0 {
-		s.authService = authServices[0]
+		authService = authServices[0]
+	}
+
+	return newServerWithWorkspaces(
+		addr,
+		db,
+		redisClient,
+		userService,
+		tokenManager,
+		authService,
+		nil,
+	)
+}
+
+func newServerWithWorkspaces(
+	addr string,
+	db databasePinger,
+	redisClient redisPinger,
+	userService userAuthenticator,
+	tokenManager tokenManager,
+	authService authenticator,
+	workspaceService workspaceCreator,
+) *Server {
+	s := &Server{
+		db:               db,
+		redis:            redisClient,
+		userService:      userService,
+		tokenManager:     tokenManager,
+		authService:      authService,
+		workspaceService: workspaceService,
 	}
 
 	mux := nethttp.NewServeMux()
@@ -96,6 +153,10 @@ func newServer(
 	mux.Handle(
 		"GET /api/v1/users/me",
 		s.authenticate(nethttp.HandlerFunc(s.currentUser)),
+	)
+	mux.Handle(
+		"POST /api/v1/workspaces",
+		s.authenticate(nethttp.HandlerFunc(s.createWorkspace)),
 	)
 
 	s.server = &nethttp.Server{
