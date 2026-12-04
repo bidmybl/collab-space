@@ -158,3 +158,104 @@ func TestPostgresRepository_Create_UserDoesNotExist(t *testing.T) {
 		t.Fatal("expected error when creating workspace for a nonexistent user")
 	}
 }
+
+func TestPostgresRepository_ListByUser(t *testing.T) {
+	repo := setupTestRepository(t)
+	ctx := context.Background()
+
+	user1ID := createTestUser(t, repo)
+	user2ID := createTestUser(t, repo)
+
+	ownedWorkspace, err := repo.Create(ctx, "Owned workspace", user1ID)
+	if err != nil {
+		t.Fatalf("create owned workspace: %v", err)
+	}
+
+	sharedWorkspace, err := repo.Create(ctx, "Shared workspace", user2ID)
+	if err != nil {
+		t.Fatalf("create shared workspace: %v", err)
+	}
+
+	t.Cleanup(func() {
+		_, err := repo.pool.Exec(
+			context.Background(),
+			"DELETE FROM workspaces WHERE id IN ($1, $2)",
+			ownedWorkspace.ID,
+			sharedWorkspace.ID,
+		)
+		if err != nil {
+			t.Errorf("cleanup workspaces: %v", err)
+		}
+	})
+
+	_, err = repo.pool.Exec(
+		ctx,
+		`
+			INSERT INTO workspace_members (workspace_id, user_id, role)
+			VALUES ($1, $2, $3)
+		`,
+		sharedWorkspace.ID,
+		user1ID,
+		RoleEditor,
+	)
+	if err != nil {
+		t.Fatalf("add user to shared workspace: %v", err)
+	}
+
+	result, err := repo.ListByUser(ctx, user1ID)
+	if err != nil {
+		t.Fatalf("list workspaces: %v", err)
+	}
+
+	if len(result) != 2 {
+		t.Fatalf("len(workspaces) = %d, want 2", len(result))
+	}
+
+	gotIDs := make(map[string]bool, len(result))
+	for _, workspace := range result {
+		gotIDs[workspace.ID] = true
+	}
+
+	if !gotIDs[ownedWorkspace.ID] {
+		t.Error("result does not contain owned workspace")
+	}
+
+	if !gotIDs[sharedWorkspace.ID] {
+		t.Error("result does not contain shared workspace")
+	}
+
+	otherUserResult, err := repo.ListByUser(ctx, user2ID)
+	if err != nil {
+		t.Fatalf("list workspaces for second user: %v", err)
+	}
+
+	if len(otherUserResult) != 1 {
+		t.Fatalf("second user's workspace count = %d, want 1", len(otherUserResult))
+	}
+
+	if otherUserResult[0].ID != sharedWorkspace.ID {
+		t.Errorf(
+			"workspace ID = %q, want %q",
+			otherUserResult[0].ID,
+			sharedWorkspace.ID,
+		)
+	}
+}
+
+func TestPostgresRepository_ListByUser_Empty(t *testing.T) {
+	repo := setupTestRepository(t)
+	userID := createTestUser(t, repo)
+
+	result, err := repo.ListByUser(context.Background(), userID)
+	if err != nil {
+		t.Fatalf("list workspaces: %v", err)
+	}
+
+	if result == nil {
+		t.Fatal("workspaces = nil, want empty slice")
+	}
+
+	if len(result) != 0 {
+		t.Fatalf("len(workspaces) = %d, want 0", len(result))
+	}
+}

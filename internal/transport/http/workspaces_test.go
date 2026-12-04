@@ -14,7 +14,8 @@ import (
 )
 
 type fakeWorkspaceCreator struct {
-	createFunc func(context.Context, string, string) (workspaces.Workspace, error)
+	createFunc     func(context.Context, string, string) (workspaces.Workspace, error)
+	listByUserFunc func(context.Context, string) ([]workspaces.Workspace, error)
 }
 
 func (f fakeWorkspaceCreator) Create(
@@ -23,6 +24,13 @@ func (f fakeWorkspaceCreator) Create(
 	createdBy string,
 ) (workspaces.Workspace, error) {
 	return f.createFunc(ctx, name, createdBy)
+}
+
+func (f fakeWorkspaceCreator) ListByUser(
+	ctx context.Context,
+	userID string,
+) ([]workspaces.Workspace, error) {
+	return f.listByUserFunc(ctx, userID)
 }
 
 func TestCreateWorkspace(t *testing.T) {
@@ -182,6 +190,156 @@ func TestCreateWorkspace(t *testing.T) {
 				}
 				if response.CreatedBy != "user-123" {
 					t.Errorf("CreatedBy = %q, want user-123", response.CreatedBy)
+				}
+			}
+		})
+	}
+}
+func TestListWorkspaces(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name             string
+		workspaceService workspaceService
+		authHeader       string
+		wantStatus       int
+		wantCount        int
+	}{
+		{
+			name: "successful list",
+			workspaceService: fakeWorkspaceCreator{
+				listByUserFunc: func(
+					_ context.Context,
+					userID string,
+				) ([]workspaces.Workspace, error) {
+					if userID != "user-123" {
+						t.Errorf("userID = %q, want user-123", userID)
+					}
+
+					return []workspaces.Workspace{
+						{
+							ID:        "workspace-123",
+							Name:      "Engineering",
+							CreatedBy: userID,
+							CreatedAt: now,
+							UpdatedAt: now,
+						},
+					}, nil
+				},
+			},
+			authHeader: "Bearer valid-token",
+			wantStatus: http.StatusOK,
+			wantCount:  1,
+		},
+		{
+			name: "empty list",
+			workspaceService: fakeWorkspaceCreator{
+				listByUserFunc: func(
+					context.Context,
+					string,
+				) ([]workspaces.Workspace, error) {
+					return []workspaces.Workspace{}, nil
+				},
+			},
+			authHeader: "Bearer valid-token",
+			wantStatus: http.StatusOK,
+			wantCount:  0,
+		},
+		{
+			name: "service error",
+			workspaceService: fakeWorkspaceCreator{
+				listByUserFunc: func(
+					context.Context,
+					string,
+				) ([]workspaces.Workspace, error) {
+					return nil, errors.New("database unavailable")
+				},
+			},
+			authHeader: "Bearer valid-token",
+			wantStatus: http.StatusInternalServerError,
+		},
+		{
+			name:       "service unavailable",
+			authHeader: "Bearer valid-token",
+			wantStatus: http.StatusServiceUnavailable,
+		},
+		{
+			name: "unauthorized",
+			workspaceService: fakeWorkspaceCreator{
+				listByUserFunc: func(
+					context.Context,
+					string,
+				) ([]workspaces.Workspace, error) {
+					t.Fatal("service must not be called without authentication")
+					return nil, nil
+				},
+			},
+			wantStatus: http.StatusUnauthorized,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tokenManager := fakeTokenManager{
+				validateFunc: func(token string) (string, error) {
+					if token != "valid-token" {
+						return "", errors.New("invalid token")
+					}
+					return "user-123", nil
+				},
+			}
+
+			server := newServerWithWorkspaces(
+				":8080",
+				fakeDatabase{},
+				fakeRedis{},
+				nil,
+				tokenManager,
+				nil,
+				tt.workspaceService,
+			)
+
+			req := httptest.NewRequest(
+				http.MethodGet,
+				"/api/v1/workspaces",
+				nil,
+			)
+			if tt.authHeader != "" {
+				req.Header.Set("Authorization", tt.authHeader)
+			}
+
+			rec := httptest.NewRecorder()
+			server.server.Handler.ServeHTTP(rec, req)
+
+			if rec.Code != tt.wantStatus {
+				t.Fatalf(
+					"status = %d, want %d; body = %s",
+					rec.Code,
+					tt.wantStatus,
+					rec.Body.String(),
+				)
+			}
+
+			if tt.wantStatus == http.StatusOK {
+				var response []workspaceResponse
+
+				if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+					t.Fatalf("decode response: %v", err)
+				}
+
+				if len(response) != tt.wantCount {
+					t.Fatalf(
+						"workspace count = %d, want %d",
+						len(response),
+						tt.wantCount,
+					)
+				}
+
+				if tt.wantCount > 0 && response[0].ID != "workspace-123" {
+					t.Errorf(
+						"workspace ID = %q, want workspace-123",
+						response[0].ID,
+					)
 				}
 			}
 		})

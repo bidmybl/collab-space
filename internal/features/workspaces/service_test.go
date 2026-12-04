@@ -7,7 +7,8 @@ import (
 )
 
 type fakeRepository struct {
-	createFunc func(ctx context.Context, name, createdBy string) (Workspace, error)
+	createFunc     func(ctx context.Context, name, createdBy string) (Workspace, error)
+	listByUserFunc func(ctx context.Context, userID string) ([]Workspace, error)
 }
 
 func (f *fakeRepository) Create(
@@ -16,6 +17,13 @@ func (f *fakeRepository) Create(
 	createdBy string,
 ) (Workspace, error) {
 	return f.createFunc(ctx, name, createdBy)
+}
+
+func (f *fakeRepository) ListByUser(
+	ctx context.Context,
+	userID string,
+) ([]Workspace, error) {
+	return f.listByUserFunc(ctx, userID)
 }
 
 func TestService_Create(t *testing.T) {
@@ -140,6 +148,138 @@ func TestService_Create_RepositoryError(t *testing.T) {
 		"Engineering",
 		"user-123",
 	)
+
+	if !errors.Is(err, repositoryErr) {
+		t.Fatalf("error = %v, want wrapped repository error", err)
+	}
+}
+func TestService_ListByUser(t *testing.T) {
+	repo := &fakeRepository{
+		listByUserFunc: func(
+			_ context.Context,
+			userID string,
+		) ([]Workspace, error) {
+			if userID != "user-123" {
+				t.Errorf("userID = %q, want user-123", userID)
+			}
+
+			return []Workspace{
+				{
+					ID:        "workspace-123",
+					Name:      "Engineering",
+					CreatedBy: userID,
+				},
+			}, nil
+		},
+	}
+
+	service := NewService(repo)
+
+	result, err := service.ListByUser(context.Background(), "user-123")
+	if err != nil {
+		t.Fatalf("list workspaces: %v", err)
+	}
+
+	if len(result) != 1 {
+		t.Fatalf("len(workspaces) = %d, want 1", len(result))
+	}
+
+	if result[0].Name != "Engineering" {
+		t.Errorf("name = %q, want Engineering", result[0].Name)
+	}
+}
+
+func TestService_ListByUser_InvalidUserID(t *testing.T) {
+	repo := &fakeRepository{
+		listByUserFunc: func(
+			context.Context,
+			string,
+		) ([]Workspace, error) {
+			t.Fatal("repository must not be called")
+			return nil, nil
+		},
+	}
+
+	service := NewService(repo)
+
+	_, err := service.ListByUser(context.Background(), " ")
+
+	if !errors.Is(err, ErrInvalidUserID) {
+		t.Fatalf("error = %v, want ErrInvalidUserID", err)
+	}
+}
+
+func TestService_ListByUser(t *testing.T) {
+	repo := &fakeRepository{
+		listByUserFunc: func(
+			_ context.Context,
+			userID string,
+		) ([]Workspace, error) {
+			if userID != "user-123" {
+				t.Errorf("userID = %q, want user-123", userID)
+			}
+
+			return []Workspace{
+				{
+					ID:        "workspace-123",
+					Name:      "Engineering",
+					CreatedBy: userID,
+				},
+			}, nil
+		},
+	}
+
+	service := NewService(repo)
+
+	result, err := service.ListByUser(context.Background(), "user-123")
+	if err != nil {
+		t.Fatalf("list workspaces: %v", err)
+	}
+
+	if len(result) != 1 {
+		t.Fatalf("len(workspaces) = %d, want 1", len(result))
+	}
+
+	if result[0].Name != "Engineering" {
+		t.Errorf("name = %q, want Engineering", result[0].Name)
+	}
+}
+
+func TestService_ListByUser_InvalidUserID(t *testing.T) {
+	repo := &fakeRepository{
+		listByUserFunc: func(
+			context.Context,
+			string,
+		) ([]Workspace, error) {
+			t.Fatal("repository must not be called")
+			return nil, nil
+		},
+	}
+
+	service := NewService(repo)
+
+	_, err := service.ListByUser(context.Background(), " ")
+
+	if !errors.Is(err, ErrInvalidUserID) {
+		t.Fatalf("error = %v, want ErrInvalidUserID", err)
+	}
+}
+
+func TestService_ListByUser_RepositoryError(t *testing.T) {
+	repositoryErr := errors.New("database unavailable")
+
+	repo := &fakeRepository{
+		listByUserFunc: func(
+			context.Context,
+			string,
+		) ([]Workspace, error) {
+			return nil, repositoryErr
+		},
+	}
+
+	service := NewService(repo)
+
+	_, err := service.ListByUser(context.Background(), "user-123")
 
 	if !errors.Is(err, repositoryErr) {
 		t.Fatalf("error = %v, want wrapped repository error", err)

@@ -9,8 +9,8 @@ import (
 
 type repository interface {
 	Create(ctx context.Context, name, createdBy string) (Workspace, error)
+	ListByUser(ctx context.Context, userID string) ([]Workspace, error)
 }
-
 type Service struct {
 	repo repository
 }
@@ -50,4 +50,19 @@ func validateName(name string) error {
 	}
 
 	return nil
+}
+func (s *Service) ListByUser(
+	ctx context.Context,
+	userID string,
+) ([]Workspace, error) {
+	if strings.TrimSpace(userID) == "" {
+		return nil, ErrInvalidUserID
+	}
+
+	workspaces, err := s.repo.ListByUser(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list workspaces: %w", err)
+	}
+
+	return workspaces, nil
 }

@@ -74,3 +74,44 @@ func (s *Server) createWorkspace(
 		UpdatedAt: workspace.UpdatedAt,
 	})
 }
+func (s *Server) listWorkspaces(
+	w nethttp.ResponseWriter,
+	r *nethttp.Request,
+) {
+	if s.workspaceService == nil {
+		writeJSON(w, nethttp.StatusServiceUnavailable, map[string]string{
+			"error": "workspace service unavailable",
+		})
+		return
+	}
+
+	userID, ok := r.Context().Value(userIDContextKey).(string)
+	if !ok || userID == "" {
+		writeJSON(w, nethttp.StatusUnauthorized, map[string]string{
+			"error": "unauthorized",
+		})
+		return
+	}
+
+	workspaces, err := s.workspaceService.ListByUser(r.Context(), userID)
+	if err != nil {
+		slog.Error("failed to list workspaces", "error", err)
+		writeJSON(w, nethttp.StatusInternalServerError, map[string]string{
+			"error": "internal server error",
+		})
+		return
+	}
+
+	response := make([]workspaceResponse, 0, len(workspaces))
+	for _, workspace := range workspaces {
+		response = append(response, workspaceResponse{
+			ID:        workspace.ID,
+			Name:      workspace.Name,
+			CreatedBy: workspace.CreatedBy,
+			CreatedAt: workspace.CreatedAt,
+			UpdatedAt: workspace.UpdatedAt,
+		})
+	}
+
+	writeJSON(w, nethttp.StatusOK, response)
+}

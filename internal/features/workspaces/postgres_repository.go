@@ -76,3 +76,51 @@ func (r *PostgresRepository) Create(
 
 	return workspace, nil
 }
+func (r *PostgresRepository) ListByUser(
+	ctx context.Context,
+	userID string,
+) ([]Workspace, error) {
+	const query = `
+        SELECT
+            w.id,
+            w.name,
+            w.created_by,
+            w.created_at,
+            w.updated_at
+        FROM workspaces AS w
+        INNER JOIN workspace_members AS wm
+            ON wm.workspace_id = w.id
+        WHERE wm.user_id = $1
+        ORDER BY w.updated_at DESC, w.id
+    `
+
+	rows, err := r.pool.Query(ctx, query, userID)
+	if err != nil {
+		return nil, fmt.Errorf("query workspaces by user: %w", err)
+	}
+	defer rows.Close()
+
+	workspaces := make([]Workspace, 0)
+
+	for rows.Next() {
+		var workspace Workspace
+
+		if err := rows.Scan(
+			&workspace.ID,
+			&workspace.Name,
+			&workspace.CreatedBy,
+			&workspace.CreatedAt,
+			&workspace.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan workspace: %w", err)
+		}
+
+		workspaces = append(workspaces, workspace)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate workspaces: %w", err)
+	}
+
+	return workspaces, nil
+}

@@ -33,8 +33,9 @@ type authenticator interface {
 	Revoke(ctx context.Context, rawToken string) error
 }
 
-type workspaceCreator interface {
+type workspaceService interface {
 	Create(ctx context.Context, name, createdBy string) (workspaces.Workspace, error)
+	ListByUser(ctx context.Context, userID string) ([]workspaces.Workspace, error)
 }
 
 type redisHealthChecker struct {
@@ -52,7 +53,7 @@ type Server struct {
 	userService      userAuthenticator
 	tokenManager     tokenManager
 	authService      authenticator
-	workspaceService workspaceCreator
+	workspaceService workspaceService
 }
 
 func New(
@@ -157,6 +158,10 @@ func newServerWithWorkspaces(
 	mux.Handle(
 		"POST /api/v1/workspaces",
 		s.authenticate(nethttp.HandlerFunc(s.createWorkspace)),
+	)
+	mux.Handle(
+		"GET /api/v1/workspaces",
+		s.authenticate(nethttp.HandlerFunc(s.listWorkspaces)),
 	)
 
 	s.server = &nethttp.Server{
