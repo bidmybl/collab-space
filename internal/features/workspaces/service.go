@@ -1,0 +1,53 @@
+package workspaces
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+)
+
+type repository interface {
+	Create(ctx context.Context, name, createdBy string) (Workspace, error)
+}
+
+type Service struct {
+	repo repository
+}
+
+func NewService(repo repository) *Service {
+	return &Service{repo: repo}
+}
+
+func (s *Service) Create(
+	ctx context.Context,
+	name string,
+	createdBy string,
+) (Workspace, error) {
+	name = strings.TrimSpace(name)
+
+	if err := validateName(name); err != nil {
+		return Workspace{}, err
+	}
+
+	if strings.TrimSpace(createdBy) == "" {
+		return Workspace{}, ErrInvalidUserID
+	}
+
+	workspace, err := s.repo.Create(ctx, name, createdBy)
+	if err != nil {
+		return Workspace{}, fmt.Errorf("create workspace: %w", err)
+	}
+
+	return workspace, nil
+}
+
+func validateName(name string) error {
+	length := utf8.RuneCountInString(name)
+
+	if length == 0 || length > 100 {
+		return ErrInvalidName
+	}
+
+	return nil
+}
