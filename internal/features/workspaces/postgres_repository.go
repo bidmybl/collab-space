@@ -184,3 +184,39 @@ func (r *PostgresRepository) ListMembers(
 
 	return members, nil
 }
+func (r *PostgresRepository) CreateInvitation(
+	ctx context.Context,
+	invitation Invitation,
+) (Invitation, error) {
+	const query = `
+		INSERT INTO workspace_invitations (
+			workspace_id,
+			email,
+			invited_by,
+			role,
+			token_hash,
+			expires_at
+		)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		RETURNING id, created_at
+	`
+
+	err := r.pool.QueryRow(
+		ctx,
+		query,
+		invitation.WorkspaceID,
+		invitation.Email,
+		invitation.InvitedBy,
+		invitation.Role,
+		invitation.TokenHash,
+		invitation.ExpiresAt,
+	).Scan(
+		&invitation.ID,
+		&invitation.CreatedAt,
+	)
+	if err != nil {
+		return Invitation{}, fmt.Errorf("create workspace invitation: %w", err)
+	}
+
+	return invitation, nil
+}

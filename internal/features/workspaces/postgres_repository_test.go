@@ -1,6 +1,7 @@
 package workspaces
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -337,5 +338,84 @@ func TestPostgresRepository_ListMembers(t *testing.T) {
 	_, err = repo.ListMembers(ctx, workspace.ID, outsiderID)
 	if !errors.Is(err, ErrForbidden) {
 		t.Errorf("outsider error = %v, want ErrForbidden", err)
+	}
+}
+func TestPostgresRepository_CreateInvitation(t *testing.T) {
+	repo := setupTestRepository(t)
+	ctx := context.Background()
+
+	ownerID := createTestUser(t, repo)
+
+	workspace, err := repo.Create(ctx, "Engineering", ownerID)
+	if err != nil {
+		t.Fatalf("create workspace: %v", err)
+	}
+
+	t.Cleanup(func() {
+		_, err := repo.pool.Exec(
+			context.Background(),
+			"DELETE FROM workspaces WHERE id = $1",
+			workspace.ID,
+		)
+		if err != nil {
+			t.Errorf("cleanup workspace: %v", err)
+		}
+	})
+
+	tokenHash := []byte("test-token-hash")
+
+	invitation, err := repo.CreateInvitation(ctx, Invitation{
+		WorkspaceID: workspace.ID,
+		Email:       "developer@example.com",
+		InvitedBy:   ownerID,
+		Role:        RoleEditor,
+		TokenHash:   tokenHash,
+		ExpiresAt:   time.Now().Add(7 * 24 * time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("create invitation: %v", err)
+	}
+
+	if invitation.ID == "" {
+		t.Fatal("expected invitation ID to be set")
+	}
+
+	if invitation.CreatedAt.IsZero() {
+		t.Fatal("expected CreatedAt to be set")
+	}
+
+	if invitation.WorkspaceID != workspace.ID {
+		t.Errorf("workspace ID = %q, want %q", invitation.WorkspaceID, workspace.ID)
+	}
+
+	if invitation.Email != "developer@example.com" {
+		t.Errorf("email = %q, want developer@example.com", invitation.Email)
+	}
+
+	if invitation.Role != RoleEditor {
+		t.Errorf("role = %q, want %q", invitation.Role, RoleEditor)
+	}
+
+	if !bytes.Equal(invitation.TokenHash, tokenHash) {
+		t.Error("token hash does not match")
+	}
+
+	var storedHash []byte
+
+	err = repo.pool.QueryRow(
+		ctx,
+		`
+			SELECT token_hash
+			FROM workspace_invitations
+			WHERE id = $1
+		`,
+		invitation.ID,
+	).Scan(&storedHash)
+	if err != nil {
+		t.Fatalf("get stored token hash: %v", err)
+	}
+
+	if !bytes.Equal(storedHash, tokenHash) {
+		t.Error("stored token hash does not match")
 	}
 }

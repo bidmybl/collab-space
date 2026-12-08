@@ -37,3 +37,16 @@ type Member struct {
 	Role        Role
 	JoinedAt    time.Time
 }
+
+type Invitation struct {
+	ID          string
+	WorkspaceID string
+	Email       string
+	InvitedBy   string
+	Role        Role
+	TokenHash   []byte
+	ExpiresAt   time.Time
+	AcceptedAt  *time.Time
+	RevokedAt   *time.Time
+	CreatedAt   time.Time
+}
