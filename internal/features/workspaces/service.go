@@ -10,6 +10,7 @@ import (
 type repository interface {
 	Create(ctx context.Context, name, createdBy string) (Workspace, error)
 	ListByUser(ctx context.Context, userID string) ([]Workspace, error)
+	ListMembers(ctx context.Context, workspaceID, requesterID string) ([]Member, error)
 }
 type Service struct {
 	repo repository
@@ -65,4 +66,25 @@ func (s *Service) ListByUser(
 	}
 
 	return workspaces, nil
+}
+
+func (s *Service) ListMembers(
+	ctx context.Context,
+	workspaceID string,
+	requesterID string,
+) ([]Member, error) {
+	if strings.TrimSpace(workspaceID) == "" {
+		return nil, ErrInvalidWorkspaceID
+	}
+
+	if strings.TrimSpace(requesterID) == "" {
+		return nil, ErrInvalidUserID
+	}
+
+	members, err := s.repo.ListMembers(ctx, workspaceID, requesterID)
+	if err != nil {
+		return nil, fmt.Errorf("list workspace members: %w", err)
+	}
+
+	return members, nil
 }

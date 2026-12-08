@@ -36,6 +36,7 @@ type authenticator interface {
 type workspaceService interface {
 	Create(ctx context.Context, name, createdBy string) (workspaces.Workspace, error)
 	ListByUser(ctx context.Context, userID string) ([]workspaces.Workspace, error)
+	ListMembers(ctx context.Context, workspaceID, requesterID string) ([]workspaces.Member, error)
 }
 
 type redisHealthChecker struct {
@@ -162,6 +163,10 @@ func newServerWithWorkspaces(
 	mux.Handle(
 		"GET /api/v1/workspaces",
 		s.authenticate(nethttp.HandlerFunc(s.listWorkspaces)),
+	)
+	mux.Handle(
+		"GET /api/v1/workspaces/{workspaceID}/members",
+		s.authenticate(nethttp.HandlerFunc(s.listWorkspaceMembers)),
 	)
 
 	s.server = &nethttp.Server{

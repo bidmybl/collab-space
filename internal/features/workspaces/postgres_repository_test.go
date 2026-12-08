@@ -2,6 +2,7 @@ package workspaces
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -257,5 +258,84 @@ func TestPostgresRepository_ListByUser_Empty(t *testing.T) {
 
 	if len(result) != 0 {
 		t.Fatalf("len(workspaces) = %d, want 0", len(result))
+	}
+}
+
+func TestPostgresRepository_ListMembers(t *testing.T) {
+	repo := setupTestRepository(t)
+	ctx := context.Background()
+
+	ownerID := createTestUser(t, repo)
+	memberID := createTestUser(t, repo)
+	outsiderID := createTestUser(t, repo)
+
+	workspace, err := repo.Create(ctx, "Engineering", ownerID)
+	if err != nil {
+		t.Fatalf("create workspace: %v", err)
+	}
+
+	t.Cleanup(func() {
+		_, err := repo.pool.Exec(
+			context.Background(),
+			"DELETE FROM workspaces WHERE id = $1",
+			workspace.ID,
+		)
+		if err != nil {
+			t.Errorf("cleanup workspace: %v", err)
+		}
+	})
+
+	_, err = repo.pool.Exec(
+		ctx,
+		`
+            INSERT INTO workspace_members (workspace_id, user_id, role)
+            VALUES ($1, $2, $3)
+        `,
+		workspace.ID,
+		memberID,
+		RoleEditor,
+	)
+	if err != nil {
+		t.Fatalf("add workspace member: %v", err)
+	}
+
+	members, err := repo.ListMembers(ctx, workspace.ID, ownerID)
+	if err != nil {
+		t.Fatalf("list members as owner: %v", err)
+	}
+
+	if len(members) != 2 {
+		t.Fatalf("member count = %d, want 2", len(members))
+	}
+
+	gotRoles := make(map[string]Role, len(members))
+	gotNames := make(map[string]string, len(members))
+
+	for _, member := range members {
+		gotRoles[member.UserID] = member.Role
+		gotNames[member.UserID] = member.DisplayName
+
+		if member.WorkspaceID != workspace.ID {
+			t.Errorf("workspace ID = %q, want %q", member.WorkspaceID, workspace.ID)
+		}
+		if member.JoinedAt.IsZero() {
+			t.Errorf("joined_at is zero for user %s", member.UserID)
+		}
+	}
+
+	if gotRoles[ownerID] != RoleOwner {
+		t.Errorf("owner role = %q, want %q", gotRoles[ownerID], RoleOwner)
+	}
+	if gotRoles[memberID] != RoleEditor {
+		t.Errorf("member role = %q, want %q", gotRoles[memberID], RoleEditor)
+	}
+
+	if gotNames[ownerID] != "Test User" || gotNames[memberID] != "Test User" {
+		t.Errorf("unexpected display names: %v", gotNames)
+	}
+
+	_, err = repo.ListMembers(ctx, workspace.ID, outsiderID)
+	if !errors.Is(err, ErrForbidden) {
+		t.Errorf("outsider error = %v, want ErrForbidden", err)
 	}
 }

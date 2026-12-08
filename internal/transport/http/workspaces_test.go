@@ -14,8 +14,9 @@ import (
 )
 
 type fakeWorkspaceCreator struct {
-	createFunc     func(context.Context, string, string) (workspaces.Workspace, error)
-	listByUserFunc func(context.Context, string) ([]workspaces.Workspace, error)
+	createFunc      func(context.Context, string, string) (workspaces.Workspace, error)
+	listByUserFunc  func(context.Context, string) ([]workspaces.Workspace, error)
+	listMembersFunc func(context.Context, string, string) ([]workspaces.Member, error)
 }
 
 func (f fakeWorkspaceCreator) Create(
@@ -31,6 +32,14 @@ func (f fakeWorkspaceCreator) ListByUser(
 	userID string,
 ) ([]workspaces.Workspace, error) {
 	return f.listByUserFunc(ctx, userID)
+}
+
+func (f fakeWorkspaceCreator) ListMembers(
+	ctx context.Context,
+	workspaceID string,
+	requesterID string,
+) ([]workspaces.Member, error) {
+	return f.listMembersFunc(ctx, workspaceID, requesterID)
 }
 
 func TestCreateWorkspace(t *testing.T) {
@@ -340,6 +349,165 @@ func TestListWorkspaces(t *testing.T) {
 						"workspace ID = %q, want workspace-123",
 						response[0].ID,
 					)
+				}
+			}
+		})
+	}
+}
+
+func TestListWorkspaceMembers(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name             string
+		workspaceService workspaceService
+		authHeader       string
+		wantStatus       int
+		wantCount        int
+	}{
+		{
+			name: "successful list",
+			workspaceService: fakeWorkspaceCreator{
+				listMembersFunc: func(
+					_ context.Context,
+					workspaceID string,
+					requesterID string,
+				) ([]workspaces.Member, error) {
+					if workspaceID != "workspace-123" {
+						t.Errorf("workspaceID = %q, want workspace-123", workspaceID)
+					}
+					if requesterID != "user-123" {
+						t.Errorf("requesterID = %q, want user-123", requesterID)
+					}
+
+					return []workspaces.Member{
+						{
+							WorkspaceID: "workspace-123",
+							UserID:      "user-123",
+							DisplayName: "Alice",
+							Role:        workspaces.RoleOwner,
+							JoinedAt:    now,
+						},
+						{
+							WorkspaceID: "workspace-123",
+							UserID:      "user-456",
+							DisplayName: "Bob",
+							Role:        workspaces.RoleEditor,
+							JoinedAt:    now,
+						},
+					}, nil
+				},
+			},
+			authHeader: "Bearer valid-token",
+			wantStatus: http.StatusOK,
+			wantCount:  2,
+		},
+		{
+			name: "requester is not a member",
+			workspaceService: fakeWorkspaceCreator{
+				listMembersFunc: func(
+					context.Context,
+					string,
+					string,
+				) ([]workspaces.Member, error) {
+					return nil, workspaces.ErrForbidden
+				},
+			},
+			authHeader: "Bearer valid-token",
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name: "service error",
+			workspaceService: fakeWorkspaceCreator{
+				listMembersFunc: func(
+					context.Context,
+					string,
+					string,
+				) ([]workspaces.Member, error) {
+					return nil, errors.New("database unavailable")
+				},
+			},
+			authHeader: "Bearer valid-token",
+			wantStatus: http.StatusInternalServerError,
+		},
+		{
+			name:       "service unavailable",
+			authHeader: "Bearer valid-token",
+			wantStatus: http.StatusServiceUnavailable,
+		},
+		{
+			name: "unauthorized",
+			workspaceService: fakeWorkspaceCreator{
+				listMembersFunc: func(
+					context.Context,
+					string,
+					string,
+				) ([]workspaces.Member, error) {
+					t.Fatal("service must not be called without authentication")
+					return nil, nil
+				},
+			},
+			wantStatus: http.StatusUnauthorized,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tokenManager := fakeTokenManager{
+				validateFunc: func(token string) (string, error) {
+					if token != "valid-token" {
+						return "", errors.New("invalid token")
+					}
+					return "user-123", nil
+				},
+			}
+
+			server := newServerWithWorkspaces(
+				":8080",
+				fakeDatabase{},
+				fakeRedis{},
+				nil,
+				tokenManager,
+				nil,
+				tt.workspaceService,
+			)
+
+			req := httptest.NewRequest(
+				http.MethodGet,
+				"/api/v1/workspaces/workspace-123/members",
+				nil,
+			)
+			if tt.authHeader != "" {
+				req.Header.Set("Authorization", tt.authHeader)
+			}
+
+			rec := httptest.NewRecorder()
+			server.server.Handler.ServeHTTP(rec, req)
+
+			if rec.Code != tt.wantStatus {
+				t.Fatalf(
+					"status = %d, want %d; body = %s",
+					rec.Code,
+					tt.wantStatus,
+					rec.Body.String(),
+				)
+			}
+
+			if tt.wantStatus == http.StatusOK {
+				var response []workspaceMemberResponse
+				if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+					t.Fatalf("decode response: %v", err)
+				}
+
+				if len(response) != tt.wantCount {
+					t.Fatalf("member count = %d, want %d", len(response), tt.wantCount)
+				}
+
+				if response[0].DisplayName != "Alice" {
+					t.Errorf("display name = %q, want Alice", response[0].DisplayName)
+				}
+				if response[0].Role != "owner" {
+					t.Errorf("role = %q, want owner", response[0].Role)
 				}
 			}
 		})

@@ -124,3 +124,63 @@ func (r *PostgresRepository) ListByUser(
 
 	return workspaces, nil
 }
+
+func (r *PostgresRepository) ListMembers(
+	ctx context.Context,
+	workspaceID string,
+	requesterID string,
+) ([]Member, error) {
+	const query = `
+        SELECT
+            wm.workspace_id,
+            wm.user_id,
+            u.display_name,
+            wm.role,
+            wm.joined_at
+        FROM workspace_members AS wm
+        INNER JOIN users AS u
+            ON u.id = wm.user_id
+        WHERE wm.workspace_id = $1
+          AND EXISTS (
+              SELECT 1
+              FROM workspace_members AS requester
+              WHERE requester.workspace_id = wm.workspace_id
+                AND requester.user_id = $2
+          )
+        ORDER BY wm.joined_at, wm.user_id
+    `
+
+	rows, err := r.pool.Query(ctx, query, workspaceID, requesterID)
+	if err != nil {
+		return nil, fmt.Errorf("query workspace members: %w", err)
+	}
+	defer rows.Close()
+
+	members := make([]Member, 0)
+
+	for rows.Next() {
+		var member Member
+
+		if err := rows.Scan(
+			&member.WorkspaceID,
+			&member.UserID,
+			&member.DisplayName,
+			&member.Role,
+			&member.JoinedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan workspace member: %w", err)
+		}
+
+		members = append(members, member)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate workspace members: %w", err)
+	}
+
+	if len(members) == 0 {
+		return nil, ErrForbidden
+	}
+
+	return members, nil
+}

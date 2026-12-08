@@ -6,10 +6,11 @@ import (
 )
 
 var (
-	ErrNotFound      = errors.New("workspace not found")
-	ErrForbidden     = errors.New("insufficient permissions")
-	ErrInvalidName   = errors.New("invalid workspace name")
-	ErrInvalidUserID = errors.New("invalid user ID")
+	ErrNotFound           = errors.New("workspace not found")
+	ErrForbidden          = errors.New("insufficient permissions")
+	ErrInvalidName        = errors.New("invalid workspace name")
+	ErrInvalidUserID      = errors.New("invalid user ID")
+	ErrInvalidWorkspaceID = errors.New("invalid workspace ID")
 )
 
 type Role string
@@ -32,6 +33,7 @@ type Workspace struct {
 type Member struct {
 	WorkspaceID string
 	UserID      string
+	DisplayName string
 	Role        Role
 	JoinedAt    time.Time
 }

@@ -21,6 +21,13 @@ type workspaceResponse struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+type workspaceMemberResponse struct {
+	UserID      string    `json:"user_id"`
+	DisplayName string    `json:"display_name"`
+	Role        string    `json:"role"`
+	JoinedAt    time.Time `json:"joined_at"`
+}
+
 func (s *Server) createWorkspace(
 	w nethttp.ResponseWriter,
 	r *nethttp.Request,
@@ -110,6 +117,68 @@ func (s *Server) listWorkspaces(
 			CreatedBy: workspace.CreatedBy,
 			CreatedAt: workspace.CreatedAt,
 			UpdatedAt: workspace.UpdatedAt,
+		})
+	}
+
+	writeJSON(w, nethttp.StatusOK, response)
+}
+
+func (s *Server) listWorkspaceMembers(
+	w nethttp.ResponseWriter,
+	r *nethttp.Request,
+) {
+	if s.workspaceService == nil {
+		writeJSON(w, nethttp.StatusServiceUnavailable, map[string]string{
+			"error": "workspace service unavailable",
+		})
+		return
+	}
+
+	requesterID, ok := r.Context().Value(userIDContextKey).(string)
+	if !ok || requesterID == "" {
+		writeJSON(w, nethttp.StatusUnauthorized, map[string]string{
+			"error": "unauthorized",
+		})
+		return
+	}
+
+	workspaceID := r.PathValue("workspaceID")
+
+	members, err := s.workspaceService.ListMembers(
+		r.Context(),
+		workspaceID,
+		requesterID,
+	)
+	if err != nil {
+		switch {
+		case errors.Is(err, workspaces.ErrInvalidWorkspaceID):
+			writeJSON(w, nethttp.StatusBadRequest, map[string]string{
+				"error": err.Error(),
+			})
+		case errors.Is(err, workspaces.ErrInvalidUserID):
+			writeJSON(w, nethttp.StatusUnauthorized, map[string]string{
+				"error": "unauthorized",
+			})
+		case errors.Is(err, workspaces.ErrForbidden):
+			writeJSON(w, nethttp.StatusForbidden, map[string]string{
+				"error": "insufficient permissions",
+			})
+		default:
+			slog.Error("failed to list workspace members", "error", err)
+			writeJSON(w, nethttp.StatusInternalServerError, map[string]string{
+				"error": "internal server error",
+			})
+		}
+		return
+	}
+
+	response := make([]workspaceMemberResponse, 0, len(members))
+	for _, member := range members {
+		response = append(response, workspaceMemberResponse{
+			UserID:      member.UserID,
+			DisplayName: member.DisplayName,
+			Role:        string(member.Role),
+			JoinedAt:    member.JoinedAt,
 		})
 	}
 

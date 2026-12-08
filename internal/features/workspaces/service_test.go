@@ -7,8 +7,9 @@ import (
 )
 
 type fakeRepository struct {
-	createFunc     func(ctx context.Context, name, createdBy string) (Workspace, error)
-	listByUserFunc func(ctx context.Context, userID string) ([]Workspace, error)
+	createFunc      func(ctx context.Context, name, createdBy string) (Workspace, error)
+	listByUserFunc  func(ctx context.Context, userID string) ([]Workspace, error)
+	listMembersFunc func(ctx context.Context, workspaceID, requesterID string) ([]Member, error)
 }
 
 func (f *fakeRepository) Create(
@@ -24,6 +25,14 @@ func (f *fakeRepository) ListByUser(
 	userID string,
 ) ([]Workspace, error) {
 	return f.listByUserFunc(ctx, userID)
+}
+
+func (f *fakeRepository) ListMembers(
+	ctx context.Context,
+	workspaceID string,
+	requesterID string,
+) ([]Member, error) {
+	return f.listMembersFunc(ctx, workspaceID, requesterID)
 }
 
 func TestService_Create(t *testing.T) {
