@@ -2,6 +2,7 @@ package workspaces
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -68,12 +69,29 @@ func (s *Service) ListByUser(
 	return workspaces, nil
 }
 
+func isUUID(value string) bool {
+	if len(value) != 36 {
+		return false
+	}
+
+	for _, position := range []int{8, 13, 18, 23} {
+		if value[position] != '-' {
+			return false
+		}
+	}
+
+	compact := strings.ReplaceAll(value, "-", "")
+
+	_, err := hex.DecodeString(compact)
+	return err == nil
+}
+
 func (s *Service) ListMembers(
 	ctx context.Context,
 	workspaceID string,
 	requesterID string,
 ) ([]Member, error) {
-	if strings.TrimSpace(workspaceID) == "" {
+	if !isUUID(workspaceID) {
 		return nil, ErrInvalidWorkspaceID
 	}
 

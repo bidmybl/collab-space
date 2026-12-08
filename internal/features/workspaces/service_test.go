@@ -239,3 +239,134 @@ func TestService_ListByUser_RepositoryError(t *testing.T) {
 		t.Fatalf("error = %v, want wrapped repository error", err)
 	}
 }
+func TestService_ListMembers(t *testing.T) {
+	const (
+		workspaceID = "550e8400-e29b-41d4-a716-446655440000"
+		requesterID = "550e8400-e29b-41d4-a716-446655440001"
+	)
+
+	repo := &fakeRepository{
+		listMembersFunc: func(
+			_ context.Context,
+			gotWorkspaceID string,
+			gotRequesterID string,
+		) ([]Member, error) {
+			if gotWorkspaceID != workspaceID {
+				t.Errorf("workspaceID = %q, want %q", gotWorkspaceID, workspaceID)
+			}
+
+			if gotRequesterID != requesterID {
+				t.Errorf("requesterID = %q, want %q", gotRequesterID, requesterID)
+			}
+
+			return []Member{
+				{
+					WorkspaceID: workspaceID,
+					UserID:      requesterID,
+					DisplayName: "Alice",
+					Role:        RoleOwner,
+				},
+			}, nil
+		},
+	}
+
+	service := NewService(repo)
+
+	members, err := service.ListMembers(
+		context.Background(),
+		workspaceID,
+		requesterID,
+	)
+	if err != nil {
+		t.Fatalf("list members: %v", err)
+	}
+
+	if len(members) != 1 {
+		t.Fatalf("member count = %d, want 1", len(members))
+	}
+
+	if members[0].DisplayName != "Alice" {
+		t.Errorf("display name = %q, want Alice", members[0].DisplayName)
+	}
+}
+
+func TestService_ListMembers_InvalidInput(t *testing.T) {
+	tests := []struct {
+		name        string
+		workspaceID string
+		requesterID string
+		wantErr     error
+	}{
+		{
+			name:        "empty workspace ID",
+			workspaceID: "",
+			requesterID: "550e8400-e29b-41d4-a716-446655440001",
+			wantErr:     ErrInvalidWorkspaceID,
+		},
+		{
+			name:        "malformed workspace ID",
+			workspaceID: "not-a-uuid",
+			requesterID: "550e8400-e29b-41d4-a716-446655440001",
+			wantErr:     ErrInvalidWorkspaceID,
+		},
+		{
+			name:        "empty requester ID",
+			workspaceID: "550e8400-e29b-41d4-a716-446655440000",
+			requesterID: " ",
+			wantErr:     ErrInvalidUserID,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := &fakeRepository{
+				listMembersFunc: func(
+					context.Context,
+					string,
+					string,
+				) ([]Member, error) {
+					t.Fatal("repository must not be called for invalid input")
+					return nil, nil
+				},
+			}
+
+			service := NewService(repo)
+
+			_, err := service.ListMembers(
+				context.Background(),
+				tt.workspaceID,
+				tt.requesterID,
+			)
+
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("error = %v, want %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestService_ListMembers_RepositoryError(t *testing.T) {
+	repositoryErr := errors.New("database unavailable")
+
+	repo := &fakeRepository{
+		listMembersFunc: func(
+			context.Context,
+			string,
+			string,
+		) ([]Member, error) {
+			return nil, repositoryErr
+		},
+	}
+
+	service := NewService(repo)
+
+	_, err := service.ListMembers(
+		context.Background(),
+		"550e8400-e29b-41d4-a716-446655440000",
+		"550e8400-e29b-41d4-a716-446655440001",
+	)
+
+	if !errors.Is(err, repositoryErr) {
+		t.Fatalf("error = %v, want wrapped repository error", err)
+	}
+}
