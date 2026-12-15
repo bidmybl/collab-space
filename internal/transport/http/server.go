@@ -11,6 +11,7 @@ import (
 	"github.com/bidmybl/collab-space/internal/features/auth"
 	"github.com/bidmybl/collab-space/internal/features/documents"
 	"github.com/bidmybl/collab-space/internal/features/workspaces"
+	"github.com/bidmybl/collab-space/internal/platform/realtime"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 )
@@ -70,6 +71,7 @@ type Server struct {
 	authService      authenticator
 	workspaceService workspaceService
 	documentService  documentService
+	realtimeHub      *realtime.Hub
 }
 
 func New(
@@ -107,7 +109,11 @@ func NewWithWorkspaces(
 	workspaceService workspaceService,
 	documentServices ...documentService,
 ) *Server {
-	return newServerWithWorkspaces(
+	var docs documentService
+	if len(documentServices) > 0 {
+		docs = documentServices[0]
+	}
+	return newServerWithFeatures(
 		addr,
 		db,
 		redisHealthChecker{client: redisClient},
@@ -115,8 +121,13 @@ func NewWithWorkspaces(
 		tokenManager,
 		authService,
 		workspaceService,
-		documentServices...,
+		docs,
+		nil,
 	)
+}
+
+func NewWithRealtime(addr string, db *pgxpool.Pool, redisClient *redis.Client, userService userAuthenticator, tokenManager tokenManager, authService authenticator, workspaceService workspaceService, documentService documentService, realtimeHub *realtime.Hub) *Server {
+	return newServerWithFeatures(addr, db, redisHealthChecker{client: redisClient}, userService, tokenManager, authService, workspaceService, documentService, realtimeHub)
 }
 
 func newServer(
@@ -133,13 +144,15 @@ func newServer(
 		authService = authServices[0]
 	}
 
-	return newServerWithWorkspaces(
+	return newServerWithFeatures(
 		addr,
 		db,
 		redisClient,
 		userService,
 		tokenManager,
 		authService,
+		nil,
+		nil,
 		nil,
 	)
 }
@@ -158,6 +171,20 @@ func newServerWithWorkspaces(
 	if len(documentServices) > 0 {
 		docs = documentServices[0]
 	}
+	return newServerWithFeatures(addr, db, redisClient, userService, tokenManager, authService, workspaceService, docs, nil)
+}
+
+func newServerWithFeatures(
+	addr string,
+	db databasePinger,
+	redisClient redisPinger,
+	userService userAuthenticator,
+	tokenManager tokenManager,
+	authService authenticator,
+	workspaceService workspaceService,
+	documentService documentService,
+	realtimeHub *realtime.Hub,
+) *Server {
 	s := &Server{
 		db:               db,
 		redis:            redisClient,
@@ -165,7 +192,8 @@ func newServerWithWorkspaces(
 		tokenManager:     tokenManager,
 		authService:      authService,
 		workspaceService: workspaceService,
-		documentService:  docs,
+		documentService:  documentService,
+		realtimeHub:      realtimeHub,
 	}
 
 	mux := nethttp.NewServeMux()
@@ -198,6 +226,8 @@ func newServerWithWorkspaces(
 	mux.Handle("GET /api/v1/workspaces/{workspaceID}/documents/{documentID}", s.authenticate(nethttp.HandlerFunc(s.getDocument)))
 	mux.Handle("PUT /api/v1/workspaces/{workspaceID}/documents/{documentID}", s.authenticate(nethttp.HandlerFunc(s.updateDocument)))
 	mux.Handle("DELETE /api/v1/workspaces/{workspaceID}/documents/{documentID}", s.authenticate(nethttp.HandlerFunc(s.deleteDocument)))
+	mux.Handle("GET /api/v1/workspaces/{workspaceID}/documents/{documentID}/presence", s.authenticate(nethttp.HandlerFunc(s.documentPresence)))
+	mux.Handle("GET /api/v1/workspaces/{workspaceID}/documents/{documentID}/live", s.authenticate(nethttp.HandlerFunc(s.documentLive)))
 	mux.Handle(
 		"POST /api/v1/workspaces/{workspaceID}/invitations",
 		s.authenticate(nethttp.HandlerFunc(s.createWorkspaceInvitation)),

@@ -16,6 +16,7 @@ import (
 	"github.com/bidmybl/collab-space/internal/features/workspaces"
 	jwtauth "github.com/bidmybl/collab-space/internal/platform/auth"
 	"github.com/bidmybl/collab-space/internal/platform/database"
+	"github.com/bidmybl/collab-space/internal/platform/realtime"
 	redisclient "github.com/bidmybl/collab-space/internal/platform/redis"
 	httpserver "github.com/bidmybl/collab-space/internal/transport/http"
 )
@@ -78,6 +79,7 @@ func run() error {
 	workspaceService := workspaces.NewService(workspaceRepository)
 	documentRepository := documents.NewPostgresRepository(pool)
 	documentService := documents.NewService(documentRepository)
+	realtimeHub := realtime.NewHub(redisClient)
 
 	privateKeyPEM, err := os.ReadFile(cfg.JWTPrivateKeyPath)
 	if err != nil {
@@ -111,7 +113,7 @@ func run() error {
 		return fmt.Errorf("initialize refresh token service: %w", err)
 	}
 
-	server := httpserver.NewWithWorkspaces(
+	server := httpserver.NewWithRealtime(
 		cfg.HTTPAddr,
 		pool,
 		redisClient,
@@ -120,6 +122,7 @@ func run() error {
 		refreshTokenService,
 		workspaceService,
 		documentService,
+		realtimeHub,
 	)
 
 	serverErr := make(chan error, 1)
