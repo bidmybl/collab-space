@@ -13,6 +13,10 @@ type createWorkspaceRequest struct {
 	Name string `json:"name"`
 }
 
+type updateWorkspaceRequest struct {
+	Name string `json:"name"`
+}
+
 type createWorkspaceInvitationRequest struct {
 	Email string `json:"email"`
 	Role  string `json:"role"`
@@ -95,13 +99,7 @@ func (s *Server) createWorkspace(
 		return
 	}
 
-	writeJSON(w, nethttp.StatusCreated, workspaceResponse{
-		ID:        workspace.ID,
-		Name:      workspace.Name,
-		CreatedBy: workspace.CreatedBy,
-		CreatedAt: workspace.CreatedAt,
-		UpdatedAt: workspace.UpdatedAt,
-	})
+	writeJSON(w, nethttp.StatusCreated, toWorkspaceResponse(workspace))
 }
 func (s *Server) listWorkspaces(
 	w nethttp.ResponseWriter,
@@ -133,16 +131,96 @@ func (s *Server) listWorkspaces(
 
 	response := make([]workspaceResponse, 0, len(workspaces))
 	for _, workspace := range workspaces {
-		response = append(response, workspaceResponse{
-			ID:        workspace.ID,
-			Name:      workspace.Name,
-			CreatedBy: workspace.CreatedBy,
-			CreatedAt: workspace.CreatedAt,
-			UpdatedAt: workspace.UpdatedAt,
-		})
+		response = append(response, toWorkspaceResponse(workspace))
 	}
 
 	writeJSON(w, nethttp.StatusOK, response)
+}
+
+func (s *Server) getWorkspace(w nethttp.ResponseWriter, r *nethttp.Request) {
+	requesterID, ok := r.Context().Value(userIDContextKey).(string)
+	if !ok || requesterID == "" {
+		writeJSON(w, nethttp.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	service, ok := s.workspaceService.(workspaceCRUDService)
+	if !ok || service == nil {
+		writeJSON(w, nethttp.StatusServiceUnavailable, map[string]string{"error": "workspace service unavailable"})
+		return
+	}
+
+	workspace, err := service.Get(r.Context(), r.PathValue("workspaceID"), requesterID)
+	if err != nil {
+		writeWorkspaceError(w, err, "get workspace")
+		return
+	}
+	writeJSON(w, nethttp.StatusOK, toWorkspaceResponse(workspace))
+}
+
+func (s *Server) updateWorkspace(w nethttp.ResponseWriter, r *nethttp.Request) {
+	var req updateWorkspaceRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	requesterID, ok := r.Context().Value(userIDContextKey).(string)
+	if !ok || requesterID == "" {
+		writeJSON(w, nethttp.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	service, ok := s.workspaceService.(workspaceCRUDService)
+	if !ok || service == nil {
+		writeJSON(w, nethttp.StatusServiceUnavailable, map[string]string{"error": "workspace service unavailable"})
+		return
+	}
+
+	workspace, err := service.Update(r.Context(), r.PathValue("workspaceID"), req.Name, requesterID)
+	if err != nil {
+		writeWorkspaceError(w, err, "update workspace")
+		return
+	}
+	writeJSON(w, nethttp.StatusOK, toWorkspaceResponse(workspace))
+}
+
+func (s *Server) deleteWorkspace(w nethttp.ResponseWriter, r *nethttp.Request) {
+	requesterID, ok := r.Context().Value(userIDContextKey).(string)
+	if !ok || requesterID == "" {
+		writeJSON(w, nethttp.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	service, ok := s.workspaceService.(workspaceCRUDService)
+	if !ok || service == nil {
+		writeJSON(w, nethttp.StatusServiceUnavailable, map[string]string{"error": "workspace service unavailable"})
+		return
+	}
+
+	if err := service.Delete(r.Context(), r.PathValue("workspaceID"), requesterID); err != nil {
+		writeWorkspaceError(w, err, "delete workspace")
+		return
+	}
+	w.WriteHeader(nethttp.StatusNoContent)
+}
+
+func toWorkspaceResponse(workspace workspaces.Workspace) workspaceResponse {
+	return workspaceResponse{
+		ID: workspace.ID, Name: workspace.Name, CreatedBy: workspace.CreatedBy,
+		CreatedAt: workspace.CreatedAt, UpdatedAt: workspace.UpdatedAt,
+	}
+}
+
+func writeWorkspaceError(w nethttp.ResponseWriter, err error, operation string) {
+	switch {
+	case errors.Is(err, workspaces.ErrInvalidWorkspaceID), errors.Is(err, workspaces.ErrInvalidName):
+		writeJSON(w, nethttp.StatusBadRequest, map[string]string{"error": err.Error()})
+	case errors.Is(err, workspaces.ErrInvalidUserID):
+		writeJSON(w, nethttp.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+	case errors.Is(err, workspaces.ErrNotFound):
+		writeJSON(w, nethttp.StatusNotFound, map[string]string{"error": "workspace not found"})
+	case errors.Is(err, workspaces.ErrForbidden):
+		writeJSON(w, nethttp.StatusForbidden, map[string]string{"error": "insufficient permissions"})
+	default:
+		slog.Error(operation, "error", err)
+		writeJSON(w, nethttp.StatusInternalServerError, map[string]string{"error": "internal server error"})
+	}
 }
 
 func (s *Server) listWorkspaceMembers(
@@ -228,6 +306,8 @@ func (s *Server) createWorkspaceInvitation(w nethttp.ResponseWriter, r *nethttp.
 			writeJSON(w, nethttp.StatusBadRequest, map[string]string{"error": err.Error()})
 		case errors.Is(err, workspaces.ErrForbidden):
 			writeJSON(w, nethttp.StatusForbidden, map[string]string{"error": err.Error()})
+		case errors.Is(err, workspaces.ErrAlreadyMember), errors.Is(err, workspaces.ErrInvitationExists):
+			writeJSON(w, nethttp.StatusConflict, map[string]string{"error": err.Error()})
 		default:
 			slog.Error("failed to create workspace invitation", "error", err)
 			writeJSON(w, nethttp.StatusInternalServerError, map[string]string{"error": "internal server error"})
@@ -260,6 +340,8 @@ func (s *Server) acceptWorkspaceInvitation(w nethttp.ResponseWriter, r *nethttp.
 			writeJSON(w, nethttp.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		} else if errors.Is(err, workspaces.ErrInvitationNotFound) {
 			writeJSON(w, nethttp.StatusNotFound, map[string]string{"error": err.Error()})
+		} else if errors.Is(err, workspaces.ErrAlreadyMember) {
+			writeJSON(w, nethttp.StatusConflict, map[string]string{"error": err.Error()})
 		} else {
 			slog.Error("failed to accept workspace invitation", "error", err)
 			writeJSON(w, nethttp.StatusInternalServerError, map[string]string{"error": "internal server error"})

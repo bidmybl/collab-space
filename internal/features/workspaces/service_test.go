@@ -9,6 +9,9 @@ import (
 type fakeRepository struct {
 	createFunc           func(ctx context.Context, name, createdBy string) (Workspace, error)
 	listByUserFunc       func(ctx context.Context, userID string) ([]Workspace, error)
+	getFunc              func(ctx context.Context, workspaceID, requesterID string) (Workspace, error)
+	updateFunc           func(ctx context.Context, workspaceID, name, requesterID string) (Workspace, error)
+	deleteFunc           func(ctx context.Context, workspaceID, requesterID string) error
 	listMembersFunc      func(ctx context.Context, workspaceID, requesterID string) ([]Member, error)
 	createInvitationFunc func(ctx context.Context, invitation Invitation) (Invitation, error)
 	updateMemberRoleFunc func(ctx context.Context, workspaceID, memberID, requesterID string, role Role) error
@@ -47,6 +50,18 @@ func (f *fakeRepository) ListByUser(
 	userID string,
 ) ([]Workspace, error) {
 	return f.listByUserFunc(ctx, userID)
+}
+
+func (f *fakeRepository) Get(ctx context.Context, workspaceID, requesterID string) (Workspace, error) {
+	return f.getFunc(ctx, workspaceID, requesterID)
+}
+
+func (f *fakeRepository) Update(ctx context.Context, workspaceID, name, requesterID string) (Workspace, error) {
+	return f.updateFunc(ctx, workspaceID, name, requesterID)
+}
+
+func (f *fakeRepository) Delete(ctx context.Context, workspaceID, requesterID string) error {
+	return f.deleteFunc(ctx, workspaceID, requesterID)
 }
 
 func (f *fakeRepository) ListMembers(
@@ -259,6 +274,60 @@ func TestService_ListByUser_RepositoryError(t *testing.T) {
 
 	if !errors.Is(err, repositoryErr) {
 		t.Fatalf("error = %v, want wrapped repository error", err)
+	}
+}
+
+func TestService_GetUpdateDelete(t *testing.T) {
+	const (
+		workspaceID = "550e8400-e29b-41d4-a716-446655440000"
+		requesterID = "550e8400-e29b-41d4-a716-446655440001"
+	)
+	repo := &fakeRepository{
+		getFunc: func(_ context.Context, gotWorkspaceID, gotRequesterID string) (Workspace, error) {
+			if gotWorkspaceID != workspaceID || gotRequesterID != requesterID {
+				t.Fatalf("get args = (%q, %q)", gotWorkspaceID, gotRequesterID)
+			}
+			return Workspace{ID: workspaceID, Name: "Engineering"}, nil
+		},
+		updateFunc: func(_ context.Context, gotWorkspaceID, name, gotRequesterID string) (Workspace, error) {
+			if gotWorkspaceID != workspaceID || gotRequesterID != requesterID || name != "Platform" {
+				t.Fatalf("update args = (%q, %q, %q)", gotWorkspaceID, name, gotRequesterID)
+			}
+			return Workspace{ID: workspaceID, Name: name}, nil
+		},
+		deleteFunc: func(_ context.Context, gotWorkspaceID, gotRequesterID string) error {
+			if gotWorkspaceID != workspaceID || gotRequesterID != requesterID {
+				t.Fatalf("delete args = (%q, %q)", gotWorkspaceID, gotRequesterID)
+			}
+			return nil
+		},
+	}
+	service := NewService(repo)
+
+	workspace, err := service.Get(context.Background(), workspaceID, requesterID)
+	if err != nil || workspace.Name != "Engineering" {
+		t.Fatalf("Get() = %+v, %v", workspace, err)
+	}
+	workspace, err = service.Update(context.Background(), workspaceID, "  Platform  ", requesterID)
+	if err != nil || workspace.Name != "Platform" {
+		t.Fatalf("Update() = %+v, %v", workspace, err)
+	}
+	if err := service.Delete(context.Background(), workspaceID, requesterID); err != nil {
+		t.Fatalf("Delete() error = %v", err)
+	}
+}
+
+func TestService_WorkspaceCRUDRejectsInvalidInput(t *testing.T) {
+	service := NewService(&fakeRepository{})
+	const validUserID = "550e8400-e29b-41d4-a716-446655440001"
+	if _, err := service.Get(context.Background(), "invalid", validUserID); !errors.Is(err, ErrInvalidWorkspaceID) {
+		t.Errorf("Get() error = %v, want ErrInvalidWorkspaceID", err)
+	}
+	if _, err := service.Update(context.Background(), "550e8400-e29b-41d4-a716-446655440000", " ", validUserID); !errors.Is(err, ErrInvalidName) {
+		t.Errorf("Update() error = %v, want ErrInvalidName", err)
+	}
+	if err := service.Delete(context.Background(), "550e8400-e29b-41d4-a716-446655440000", "invalid"); !errors.Is(err, ErrInvalidUserID) {
+		t.Errorf("Delete() error = %v, want ErrInvalidUserID", err)
 	}
 }
 func TestService_ListMembers(t *testing.T) {

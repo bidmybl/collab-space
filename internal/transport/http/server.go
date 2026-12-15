@@ -46,6 +46,12 @@ type workspaceService interface {
 	RemoveMember(ctx context.Context, workspaceID, memberID, requesterID string) error
 }
 
+type workspaceCRUDService interface {
+	Get(ctx context.Context, workspaceID, requesterID string) (workspaces.Workspace, error)
+	Update(ctx context.Context, workspaceID, name, requesterID string) (workspaces.Workspace, error)
+	Delete(ctx context.Context, workspaceID, requesterID string) error
+}
+
 type documentService interface {
 	Create(context.Context, string, string, string, string) (documents.Document, error)
 	ListByWorkspace(context.Context, string, string) ([]documents.Document, error)
@@ -215,6 +221,9 @@ func newServerWithFeatures(
 		"GET /api/v1/workspaces",
 		s.authenticate(nethttp.HandlerFunc(s.listWorkspaces)),
 	)
+	mux.Handle("GET /api/v1/workspaces/{workspaceID}", s.authenticate(nethttp.HandlerFunc(s.getWorkspace)))
+	mux.Handle("PUT /api/v1/workspaces/{workspaceID}", s.authenticate(nethttp.HandlerFunc(s.updateWorkspace)))
+	mux.Handle("DELETE /api/v1/workspaces/{workspaceID}", s.authenticate(nethttp.HandlerFunc(s.deleteWorkspace)))
 	mux.Handle(
 		"GET /api/v1/workspaces/{workspaceID}/members",
 		s.authenticate(nethttp.HandlerFunc(s.listWorkspaceMembers)),
