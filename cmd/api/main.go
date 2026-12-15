@@ -11,6 +11,7 @@ import (
 
 	"github.com/bidmybl/collab-space/internal/config"
 	featureauth "github.com/bidmybl/collab-space/internal/features/auth"
+	"github.com/bidmybl/collab-space/internal/features/documents"
 	"github.com/bidmybl/collab-space/internal/features/users"
 	"github.com/bidmybl/collab-space/internal/features/workspaces"
 	jwtauth "github.com/bidmybl/collab-space/internal/platform/auth"
@@ -75,6 +76,8 @@ func run() error {
 
 	workspaceRepository := workspaces.NewPostgresRepository(pool)
 	workspaceService := workspaces.NewService(workspaceRepository)
+	documentRepository := documents.NewPostgresRepository(pool)
+	documentService := documents.NewService(documentRepository)
 
 	privateKeyPEM, err := os.ReadFile(cfg.JWTPrivateKeyPath)
 	if err != nil {
@@ -116,6 +119,7 @@ func run() error {
 		jwtManager,
 		refreshTokenService,
 		workspaceService,
+		documentService,
 	)
 
 	serverErr := make(chan error, 1)

@@ -16,6 +16,7 @@
 - Отзыв refresh token family при выходе из аккаунта или обнаружении повторного использования.
 - Получение профиля текущего пользователя.
 - Создание приглашений в рабочее пространство, принятие приглашения и отзыв неиспользованного приглашения.
+- CRUD документов в рабочих пространствах с optimistic locking по версии.
 - PostgreSQL-схема для пользователей, рабочих пространств, участников и документов.
 - Подключение PostgreSQL и Redis.
 - Docker Compose для локального окружения.
@@ -118,8 +119,15 @@ JWT подписывается приватным RSA-ключом, а пров�
 | `DELETE` | `/api/v1/workspaces/{workspaceID}/invitations/{invitationID}` | Отзыв приглашения, которое ещё не приняли | Bearer token; owner/admin workspace |
 | `PUT` | `/api/v1/workspaces/{workspaceID}/members/{userID}` | Изменение роли участника на `admin`, `editor` или `viewer` | Bearer token; owner/admin workspace с ограничением по уровню роли |
 | `DELETE` | `/api/v1/workspaces/{workspaceID}/members/{userID}` | Удаление участника из workspace | Bearer token; owner/admin workspace; owner защищён от удаления |
+| `POST` | `/api/v1/workspaces/{workspaceID}/documents` | Создание документа | Bearer token; owner/admin/editor |
+| `GET` | `/api/v1/workspaces/{workspaceID}/documents` | Список документов workspace | Bearer token; любой участник |
+| `GET` | `/api/v1/workspaces/{workspaceID}/documents/{documentID}` | Получение документа | Bearer token; любой участник |
+| `PUT` | `/api/v1/workspaces/{workspaceID}/documents/{documentID}` | Изменение заголовка и содержимого с `expected_version` | Bearer token; owner/admin/editor |
+| `DELETE` | `/api/v1/workspaces/{workspaceID}/documents/{documentID}?expected_version=N` | Удаление документа с проверкой версии | Bearer token; owner/admin/editor |
 
 Токен приглашения возвращается только при создании. В PostgreSQL хранится его SHA-256-хеш; срок действия приглашения — семь дней. При принятии токена пользователь добавляется в workspace с назначенной ролью в одной транзакции.
+
+Документы начинают с версии `1`. Каждый успешный `PUT` увеличивает версию; клиент передаёт прочитанную версию в `expected_version`. Если документ уже менялся, API отвечает `409 Conflict`, и клиент может перечитать актуальное состояние. Viewer может читать документы, но не создавать, менять или удалять их.
 
 Для защищённых endpoints используется заголовок:
 
@@ -275,8 +283,8 @@ GitHub Actions дополнительно запускает форматиро�
 - [x] Изменение ролей участников и их удаление
 - [ ] Полный RBAC
 - [x] Создание, принятие и отзыв приглашений в workspace
-- [ ] CRUD документов
-- [ ] Версионирование и конкурентное обновление документов
+- [x] CRUD документов
+- [x] Версионирование и защита от перезаписи устаревшей версией
 - [ ] WebSocket transport
 - [ ] Redis Pub/Sub и presence
 - [ ] Real-time синхронизация документов
