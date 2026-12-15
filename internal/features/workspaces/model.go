@@ -11,6 +11,8 @@ var (
 	ErrInvalidName        = errors.New("invalid workspace name")
 	ErrInvalidUserID      = errors.New("invalid user ID")
 	ErrInvalidWorkspaceID = errors.New("invalid workspace ID")
+	ErrInvalidEmail       = errors.New("invalid email")
+	ErrInvalidRole        = errors.New("invalid invitation role")
 )
 
 type Role string
@@ -49,4 +51,9 @@ type Invitation struct {
 	AcceptedAt  *time.Time
 	RevokedAt   *time.Time
 	CreatedAt   time.Time
+}
+
+type CreatedInvitation struct {
+	Invitation Invitation
+	Token      string
 }

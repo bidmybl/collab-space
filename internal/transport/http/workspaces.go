@@ -13,6 +13,20 @@ type createWorkspaceRequest struct {
 	Name string `json:"name"`
 }
 
+type createWorkspaceInvitationRequest struct {
+	Email string `json:"email"`
+	Role  string `json:"role"`
+}
+
+type workspaceInvitationResponse struct {
+	ID        string    `json:"id"`
+	Email     string    `json:"email"`
+	Role      string    `json:"role"`
+	Token     string    `json:"token"`
+	ExpiresAt time.Time `json:"expires_at"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
 type workspaceResponse struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
@@ -183,4 +197,38 @@ func (s *Server) listWorkspaceMembers(
 	}
 
 	writeJSON(w, nethttp.StatusOK, response)
+}
+
+func (s *Server) createWorkspaceInvitation(w nethttp.ResponseWriter, r *nethttp.Request) {
+	var req createWorkspaceInvitationRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if s.workspaceService == nil {
+		writeJSON(w, nethttp.StatusServiceUnavailable, map[string]string{"error": "workspace service unavailable"})
+		return
+	}
+	userID, ok := r.Context().Value(userIDContextKey).(string)
+	if !ok || userID == "" {
+		writeJSON(w, nethttp.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	created, err := s.workspaceService.CreateInvitation(r.Context(), r.PathValue("workspaceID"), req.Email, userID, workspaces.Role(req.Role))
+	if err != nil {
+		switch {
+		case errors.Is(err, workspaces.ErrInvalidWorkspaceID), errors.Is(err, workspaces.ErrInvalidEmail), errors.Is(err, workspaces.ErrInvalidRole):
+			writeJSON(w, nethttp.StatusBadRequest, map[string]string{"error": err.Error()})
+		case errors.Is(err, workspaces.ErrForbidden):
+			writeJSON(w, nethttp.StatusForbidden, map[string]string{"error": err.Error()})
+		default:
+			slog.Error("failed to create workspace invitation", "error", err)
+			writeJSON(w, nethttp.StatusInternalServerError, map[string]string{"error": "internal server error"})
+		}
+		return
+	}
+	writeJSON(w, nethttp.StatusCreated, workspaceInvitationResponse{
+		ID: created.Invitation.ID, Email: created.Invitation.Email,
+		Role: string(created.Invitation.Role), Token: created.Token,
+		ExpiresAt: created.Invitation.ExpiresAt, CreatedAt: created.Invitation.CreatedAt,
+	})
 }

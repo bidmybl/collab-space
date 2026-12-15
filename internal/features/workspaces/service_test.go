@@ -7,9 +7,14 @@ import (
 )
 
 type fakeRepository struct {
-	createFunc      func(ctx context.Context, name, createdBy string) (Workspace, error)
-	listByUserFunc  func(ctx context.Context, userID string) ([]Workspace, error)
-	listMembersFunc func(ctx context.Context, workspaceID, requesterID string) ([]Member, error)
+	createFunc           func(ctx context.Context, name, createdBy string) (Workspace, error)
+	listByUserFunc       func(ctx context.Context, userID string) ([]Workspace, error)
+	listMembersFunc      func(ctx context.Context, workspaceID, requesterID string) ([]Member, error)
+	createInvitationFunc func(ctx context.Context, invitation Invitation) (Invitation, error)
+}
+
+func (f *fakeRepository) CreateInvitation(ctx context.Context, invitation Invitation) (Invitation, error) {
+	return f.createInvitationFunc(ctx, invitation)
 }
 
 func (f *fakeRepository) Create(

@@ -42,6 +42,16 @@ func (f fakeWorkspaceCreator) ListMembers(
 	return f.listMembersFunc(ctx, workspaceID, requesterID)
 }
 
+func (fakeWorkspaceCreator) CreateInvitation(
+	context.Context,
+	string,
+	string,
+	string,
+	workspaces.Role,
+) (workspaces.CreatedInvitation, error) {
+	return workspaces.CreatedInvitation{}, errors.New("unexpected invitation request")
+}
+
 func TestCreateWorkspace(t *testing.T) {
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 

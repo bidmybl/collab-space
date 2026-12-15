@@ -2,9 +2,14 @@ package workspaces
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"net/mail"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -12,6 +17,7 @@ type repository interface {
 	Create(ctx context.Context, name, createdBy string) (Workspace, error)
 	ListByUser(ctx context.Context, userID string) ([]Workspace, error)
 	ListMembers(ctx context.Context, workspaceID, requesterID string) ([]Member, error)
+	CreateInvitation(ctx context.Context, invitation Invitation) (Invitation, error)
 }
 type Service struct {
 	repo repository
@@ -105,4 +111,45 @@ func (s *Service) ListMembers(
 	}
 
 	return members, nil
+}
+
+func (s *Service) CreateInvitation(
+	ctx context.Context,
+	workspaceID, email string,
+	invitedBy string,
+	role Role,
+) (CreatedInvitation, error) {
+	if !isUUID(workspaceID) {
+		return CreatedInvitation{}, ErrInvalidWorkspaceID
+	}
+	if !isUUID(invitedBy) {
+		return CreatedInvitation{}, ErrInvalidUserID
+	}
+	email = strings.ToLower(strings.TrimSpace(email))
+	parsed, err := mail.ParseAddress(email)
+	if email == "" || err != nil || parsed.Address != email || len(email) > 255 {
+		return CreatedInvitation{}, ErrInvalidEmail
+	}
+	if role != RoleAdmin && role != RoleEditor && role != RoleViewer {
+		return CreatedInvitation{}, ErrInvalidRole
+	}
+
+	rawToken := make([]byte, 32)
+	if _, err := rand.Read(rawToken); err != nil {
+		return CreatedInvitation{}, fmt.Errorf("generate invitation token: %w", err)
+	}
+	token := base64.RawURLEncoding.EncodeToString(rawToken)
+	tokenHash := sha256.Sum256([]byte(token))
+	invitation, err := s.repo.CreateInvitation(ctx, Invitation{
+		WorkspaceID: workspaceID,
+		Email:       email,
+		InvitedBy:   invitedBy,
+		Role:        role,
+		TokenHash:   tokenHash[:],
+		ExpiresAt:   time.Now().UTC().Add(7 * 24 * time.Hour),
+	})
+	if err != nil {
+		return CreatedInvitation{}, fmt.Errorf("create workspace invitation: %w", err)
+	}
+	return CreatedInvitation{Invitation: invitation, Token: token}, nil
 }

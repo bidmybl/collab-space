@@ -2,8 +2,10 @@ package workspaces
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -188,6 +190,29 @@ func (r *PostgresRepository) CreateInvitation(
 	ctx context.Context,
 	invitation Invitation,
 ) (Invitation, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return Invitation{}, fmt.Errorf("begin invitation transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+
+	var role Role
+	err = tx.QueryRow(ctx, `
+		SELECT role
+		FROM workspace_members
+		WHERE workspace_id = $1 AND user_id = $2
+		FOR UPDATE
+	`, invitation.WorkspaceID, invitation.InvitedBy).Scan(&role)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Invitation{}, ErrForbidden
+		}
+		return Invitation{}, fmt.Errorf("check invitation permissions: %w", err)
+	}
+	if role != RoleOwner && role != RoleAdmin {
+		return Invitation{}, ErrForbidden
+	}
+
 	const query = `
 		INSERT INTO workspace_invitations (
 			workspace_id,
@@ -201,9 +226,7 @@ func (r *PostgresRepository) CreateInvitation(
 		RETURNING id, created_at
 	`
 
-	err := r.pool.QueryRow(
-		ctx,
-		query,
+	err = tx.QueryRow(ctx, query,
 		invitation.WorkspaceID,
 		invitation.Email,
 		invitation.InvitedBy,
@@ -216,6 +239,9 @@ func (r *PostgresRepository) CreateInvitation(
 	)
 	if err != nil {
 		return Invitation{}, fmt.Errorf("create workspace invitation: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Invitation{}, fmt.Errorf("commit invitation transaction: %w", err)
 	}
 
 	return invitation, nil
