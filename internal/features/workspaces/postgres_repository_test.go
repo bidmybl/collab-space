@@ -479,3 +479,42 @@ func TestPostgresRepository_AcceptInvitation(t *testing.T) {
 		t.Errorf("second acceptance error = %v, want ErrInvitationNotFound", err)
 	}
 }
+
+func TestPostgresRepository_ManageMembers(t *testing.T) {
+	repo := setupTestRepository(t)
+	ctx := context.Background()
+	ownerID := createTestUser(t, repo)
+	adminID := createTestUser(t, repo)
+	memberID := createTestUser(t, repo)
+	workspace, err := repo.Create(ctx, "Member management", ownerID)
+	if err != nil {
+		t.Fatalf("create workspace: %v", err)
+	}
+	t.Cleanup(func() {
+		_, err := repo.pool.Exec(ctx, "DELETE FROM workspaces WHERE id = $1", workspace.ID)
+		if err != nil {
+			t.Errorf("cleanup workspace: %v", err)
+		}
+	})
+	if _, err := repo.pool.Exec(ctx, `
+		INSERT INTO workspace_members (workspace_id, user_id, role)
+		VALUES ($1, $2, 'admin'), ($1, $3, 'viewer')
+	`, workspace.ID, adminID, memberID); err != nil {
+		t.Fatalf("add workspace members: %v", err)
+	}
+	if err := repo.UpdateMemberRole(ctx, workspace.ID, memberID, ownerID, RoleEditor); err != nil {
+		t.Fatalf("owner update member role: %v", err)
+	}
+	if err := repo.UpdateMemberRole(ctx, workspace.ID, ownerID, ownerID, RoleViewer); !errors.Is(err, ErrForbidden) {
+		t.Errorf("owner role update error = %v, want ErrForbidden", err)
+	}
+	if err := repo.RemoveMember(ctx, workspace.ID, adminID, memberID); !errors.Is(err, ErrForbidden) {
+		t.Errorf("member removal error = %v, want ErrForbidden", err)
+	}
+	if err := repo.RemoveMember(ctx, workspace.ID, ownerID, ownerID); !errors.Is(err, ErrForbidden) {
+		t.Errorf("owner removal error = %v, want ErrForbidden", err)
+	}
+	if err := repo.RemoveMember(ctx, workspace.ID, memberID, adminID); err != nil {
+		t.Fatalf("admin removes regular member: %v", err)
+	}
+}

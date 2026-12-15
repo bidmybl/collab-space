@@ -40,6 +40,8 @@ type workspaceService interface {
 	CreateInvitation(ctx context.Context, workspaceID, email, invitedBy string, role workspaces.Role) (workspaces.CreatedInvitation, error)
 	AcceptInvitation(ctx context.Context, token, userID string) error
 	RevokeInvitation(ctx context.Context, workspaceID, invitationID, requesterID string) error
+	UpdateMemberRole(ctx context.Context, workspaceID, memberID, requesterID string, role workspaces.Role) error
+	RemoveMember(ctx context.Context, workspaceID, memberID, requesterID string) error
 }
 
 type redisHealthChecker struct {
@@ -171,6 +173,8 @@ func newServerWithWorkspaces(
 		"GET /api/v1/workspaces/{workspaceID}/members",
 		s.authenticate(nethttp.HandlerFunc(s.listWorkspaceMembers)),
 	)
+	mux.Handle("PUT /api/v1/workspaces/{workspaceID}/members/{userID}", s.authenticate(nethttp.HandlerFunc(s.updateWorkspaceMemberRole)))
+	mux.Handle("DELETE /api/v1/workspaces/{workspaceID}/members/{userID}", s.authenticate(nethttp.HandlerFunc(s.removeWorkspaceMember)))
 	mux.Handle(
 		"POST /api/v1/workspaces/{workspaceID}/invitations",
 		s.authenticate(nethttp.HandlerFunc(s.createWorkspaceInvitation)),

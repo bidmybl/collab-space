@@ -116,6 +116,8 @@ JWT подписывается приватным RSA-ключом, а пров�
 | `POST` | `/api/v1/workspaces/{workspaceID}/invitations` | Создание приглашения с ролью `admin`, `editor` или `viewer` | Bearer token; owner/admin workspace |
 | `POST` | `/api/v1/workspace-invitations/accept` | Принятие приглашения по токену | Bearer token; email аккаунта должен совпадать с приглашением |
 | `DELETE` | `/api/v1/workspaces/{workspaceID}/invitations/{invitationID}` | Отзыв приглашения, которое ещё не приняли | Bearer token; owner/admin workspace |
+| `PUT` | `/api/v1/workspaces/{workspaceID}/members/{userID}` | Изменение роли участника на `admin`, `editor` или `viewer` | Bearer token; owner/admin workspace с ограничением по уровню роли |
+| `DELETE` | `/api/v1/workspaces/{workspaceID}/members/{userID}` | Удаление участника из workspace | Bearer token; owner/admin workspace; owner защищён от удаления |
 
 Токен приглашения возвращается только при создании. В PostgreSQL хранится его SHA-256-хеш; срок действия приглашения — семь дней. При принятии токена пользователь добавляется в workspace с назначенной ролью в одной транзакции.
 
@@ -270,7 +272,8 @@ GitHub Actions дополнительно запускает форматиро�
 - [x] Unit и integration tests
 - [x] GitHub Actions CI
 - [ ] CRUD рабочих пространств
-- [ ] Управление участниками и полный RBAC
+- [x] Изменение ролей участников и их удаление
+- [ ] Полный RBAC
 - [x] Создание, принятие и отзыв приглашений в workspace
 - [ ] CRUD документов
 - [ ] Версионирование и конкурентное обновление документов

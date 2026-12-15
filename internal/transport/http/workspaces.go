@@ -22,6 +22,10 @@ type acceptWorkspaceInvitationRequest struct {
 	Token string `json:"token"`
 }
 
+type updateWorkspaceMemberRoleRequest struct {
+	Role string `json:"role"`
+}
+
 type workspaceInvitationResponse struct {
 	ID        string    `json:"id"`
 	Email     string    `json:"email"`
@@ -283,6 +287,66 @@ func (s *Server) revokeWorkspaceInvitation(w nethttp.ResponseWriter, r *nethttp.
 			writeJSON(w, nethttp.StatusNotFound, map[string]string{"error": err.Error()})
 		} else {
 			slog.Error("failed to revoke workspace invitation", "error", err)
+			writeJSON(w, nethttp.StatusInternalServerError, map[string]string{"error": "internal server error"})
+		}
+		return
+	}
+	w.WriteHeader(nethttp.StatusNoContent)
+}
+
+func (s *Server) updateWorkspaceMemberRole(w nethttp.ResponseWriter, r *nethttp.Request) {
+	var req updateWorkspaceMemberRoleRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	requesterID, ok := r.Context().Value(userIDContextKey).(string)
+	if !ok || requesterID == "" {
+		writeJSON(w, nethttp.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	if s.workspaceService == nil {
+		writeJSON(w, nethttp.StatusServiceUnavailable, map[string]string{"error": "workspace service unavailable"})
+		return
+	}
+	err := s.workspaceService.UpdateMemberRole(r.Context(), r.PathValue("workspaceID"), r.PathValue("userID"), requesterID, workspaces.Role(req.Role))
+	if err != nil {
+		switch {
+		case errors.Is(err, workspaces.ErrInvalidWorkspaceID), errors.Is(err, workspaces.ErrInvalidRole):
+			writeJSON(w, nethttp.StatusBadRequest, map[string]string{"error": err.Error()})
+		case errors.Is(err, workspaces.ErrInvalidUserID):
+			writeJSON(w, nethttp.StatusBadRequest, map[string]string{"error": err.Error()})
+		case errors.Is(err, workspaces.ErrForbidden):
+			writeJSON(w, nethttp.StatusForbidden, map[string]string{"error": "insufficient permissions"})
+		default:
+			slog.Error("failed to update workspace member role", "error", err)
+			writeJSON(w, nethttp.StatusInternalServerError, map[string]string{"error": "internal server error"})
+		}
+		return
+	}
+	w.WriteHeader(nethttp.StatusNoContent)
+}
+
+func (s *Server) removeWorkspaceMember(w nethttp.ResponseWriter, r *nethttp.Request) {
+	requesterID, ok := r.Context().Value(userIDContextKey).(string)
+	if !ok || requesterID == "" {
+		writeJSON(w, nethttp.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	if s.workspaceService == nil {
+		writeJSON(w, nethttp.StatusServiceUnavailable, map[string]string{"error": "workspace service unavailable"})
+		return
+	}
+	err := s.workspaceService.RemoveMember(r.Context(), r.PathValue("workspaceID"), r.PathValue("userID"), requesterID)
+	if err != nil {
+		switch {
+		case errors.Is(err, workspaces.ErrInvalidWorkspaceID):
+			writeJSON(w, nethttp.StatusBadRequest, map[string]string{"error": err.Error()})
+		case errors.Is(err, workspaces.ErrInvalidUserID):
+			writeJSON(w, nethttp.StatusBadRequest, map[string]string{"error": err.Error()})
+		case errors.Is(err, workspaces.ErrForbidden):
+			writeJSON(w, nethttp.StatusForbidden, map[string]string{"error": "insufficient permissions"})
+		default:
+			slog.Error("failed to remove workspace member", "error", err)
 			writeJSON(w, nethttp.StatusInternalServerError, map[string]string{"error": "internal server error"})
 		}
 		return

@@ -187,6 +187,52 @@ func (r *PostgresRepository) ListMembers(
 
 	return members, nil
 }
+
+func (r *PostgresRepository) UpdateMemberRole(ctx context.Context, workspaceID, memberID, requesterID string, role Role) error {
+	result, err := r.pool.Exec(ctx, `
+		UPDATE workspace_members AS target
+		SET role = $4
+		WHERE target.workspace_id = $1 AND target.user_id = $2
+		  AND target.role <> 'owner'
+		  AND EXISTS (
+			SELECT 1 FROM workspace_members AS requester
+			WHERE requester.workspace_id = target.workspace_id
+			  AND requester.user_id = $3
+			  AND requester.role IN ('owner', 'admin')
+			  AND (requester.role = 'owner' OR target.role IN ('editor', 'viewer'))
+			  AND ($4 <> 'admin' OR requester.role = 'owner')
+		  )
+	`, workspaceID, memberID, requesterID, role)
+	if err != nil {
+		return fmt.Errorf("update workspace member role: %w", err)
+	}
+	if result.RowsAffected() == 0 {
+		return ErrForbidden
+	}
+	return nil
+}
+
+func (r *PostgresRepository) RemoveMember(ctx context.Context, workspaceID, memberID, requesterID string) error {
+	result, err := r.pool.Exec(ctx, `
+		DELETE FROM workspace_members AS target
+		WHERE target.workspace_id = $1 AND target.user_id = $2
+		  AND target.role <> 'owner'
+		  AND EXISTS (
+			SELECT 1 FROM workspace_members AS requester
+			WHERE requester.workspace_id = target.workspace_id
+			  AND requester.user_id = $3
+			  AND requester.role IN ('owner', 'admin')
+			  AND (requester.role = 'owner' OR target.role IN ('editor', 'viewer'))
+		  )
+	`, workspaceID, memberID, requesterID)
+	if err != nil {
+		return fmt.Errorf("remove workspace member: %w", err)
+	}
+	if result.RowsAffected() == 0 {
+		return ErrForbidden
+	}
+	return nil
+}
 func (r *PostgresRepository) CreateInvitation(
 	ctx context.Context,
 	invitation Invitation,
