@@ -46,6 +46,8 @@ services:
     depends_on:
       api:
         condition: service_healthy
+      swagger-ui:
+        condition: service_healthy
 
     ports:
       - "127.0.0.1:${HTTP_PORT:-8080}:80"
@@ -56,6 +58,25 @@ services:
 
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ready || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  swagger-ui:
+    image: swaggerapi/swagger-ui:v5.36.0
+    restart: unless-stopped
+
+    environment:
+      BASE_URL: /docs
+      SWAGGER_JSON: /spec/openapi.yaml
+      VALIDATOR_URL: none
+
+    volumes:
+      - ./docs/openapi.yaml:/spec/openapi.yaml:ro
+
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/docs/ || exit 1"]
       interval: 10s
       timeout: 3s
       retries: 3

@@ -23,6 +23,7 @@
 - Подключение PostgreSQL и Redis.
 - Docker Compose для локального окружения.
 - NGINX reverse proxy для HTTP API и WebSocket-соединений.
+- OpenAPI-спецификация HTTP API и интерактивный Swagger UI.
 - Healthcheck и readiness endpoints.
 - Автоматические тесты и CI pipeline.
 
@@ -42,6 +43,7 @@
 | JWT / RS256 | Аутентификация |
 | Docker / Docker Compose | Контейнеризация и локальное окружение |
 | NGINX | Reverse proxy для HTTP API и WebSocket |
+| OpenAPI / Swagger UI | Контракт API и интерактивная документация |
 | golang-migrate | Миграции базы данных |
 | GitHub Actions | CI |
 | slog | Структурированное логирование |
@@ -73,6 +75,7 @@
 │       └── http/             # HTTP server, handlers, middleware
 ├── migrations/               # SQL migrations
 ├── nginx/                    # Reverse proxy и WebSocket routing
+├── docs/                     # OpenAPI-контракт API
 ├── .github/workflows/        # CI workflows
 ├── Dockerfile
 ├── docker-compose.yml
@@ -154,6 +157,8 @@ JWT подписывается приватным RSA-ключом, а пров�
 Realtime-клиент подключается к `.../live` с Bearer token в HTTP-заголовке и получает `document.snapshot`. Для изменения отправляет JSON-сообщение с `type: "update"`, `title`, `content` и `expected_version`. Сервер рассылает `document.updated`, `conflict`, `presence.joined` и `presence.left` через Redis Pub/Sub. Presence обновляется heartbeat-ом и автоматически истекает, если соединение пропало без штатного закрытия.
 
 HTTP API и WebSocket доступны через NGINX. Он передаёт HTTP-запросы приложению и проксирует WebSocket upgrade для маршрутов рабочих пространств, сохраняя исходный `Host` и передавая `X-Forwarded-*` заголовки. Порт API напрямую на хост не публикуется; локальный вход в приложение доступен через `HTTP_PORT` (по умолчанию `8080`).
+
+OpenAPI-контракт описывает HTTP endpoints, схемы запросов и ответов, Bearer-аутентификацию, cookie-сессии и CSRF-заголовок. Swagger UI доступен по адресу `http://localhost:8080/docs/`. Форматы WebSocket-событий описаны в этом README, поскольку Swagger UI предназначен для интерактивной работы с HTTP API.
 
 Для защищённых endpoints используется заголовок:
 
@@ -323,6 +328,7 @@ GitHub Actions дополнительно запускает форматиро�
 - [x] Redis Pub/Sub и presence
 - [x] Real-time синхронизация документов
 - [x] NGINX reverse proxy
+- [x] OpenAPI specification и Swagger UI
 - [ ] Отдельный realtime gateway при необходимости
 - [ ] Observability и deployment
 

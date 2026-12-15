@@ -1,0 +1,1194 @@
+openapi: 3.1.2
+info:
+  title: CollabSpace API
+  version: 1.0.0
+  description: |
+    HTTP API for CollabSpace. Interactive documentation is available at `/docs`.
+
+    Cookie-authenticated unsafe requests must include the current value of
+    `X-CSRF-Token`. Obtain it from `GET /api/v1/auth/csrf`; login and refresh
+    rotate the token. For cookie login and registration, set
+    `X-Auth-Mode: cookie`.
+  contact:
+    name: CollabSpace project
+    url: https://github.com/bidmybl/collab-space
+servers:
+  - url: /
+    description: Current host, routed through NGINX
+tags:
+  - name: Health
+  - name: Authentication
+  - name: Users
+  - name: Workspaces
+  - name: Members
+  - name: Invitations
+  - name: Documents
+  - name: Realtime
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: Check whether the API process is running
+      operationId: getHealth
+      responses:
+        '200':
+          description: API process is running
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+
+  /ready:
+    get:
+      tags: [Health]
+      summary: Check whether PostgreSQL and Redis are reachable
+      operationId: getReadiness
+      responses:
+        '200':
+          description: Dependencies are ready
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadinessResponse'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/auth/register:
+    post:
+      tags: [Authentication]
+      summary: Register a user
+      operationId: registerUser
+      description: |
+        Cookie-mode browser clients first call `/api/v1/auth/csrf`, then send
+        `X-Auth-Mode: cookie` and the returned token in `X-CSRF-Token`.
+      parameters:
+        - $ref: '#/components/parameters/AuthMode'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+            example:
+              email: alice@example.com
+              password: correct-horse-battery
+              display_name: Alice
+      responses:
+        '201':
+          description: User registered
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/CsrfRejected'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/login:
+    post:
+      tags: [Authentication]
+      summary: Log in and issue tokens or a browser session
+      operationId: login
+      description: |
+        Without `X-Auth-Mode`, returns the access and refresh tokens in JSON.
+        With `X-Auth-Mode: cookie`, sets HttpOnly cookies and returns only a
+        CSRF token. Cookie mode requires a token from `/api/v1/auth/csrf`.
+      parameters:
+        - $ref: '#/components/parameters/AuthMode'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            example:
+              email: alice@example.com
+              password: correct-horse-battery
+      responses:
+        '200':
+          description: Logged in
+          headers:
+            Set-Cookie:
+              description: HttpOnly access/refresh cookies and CSRF cookies in cookie mode
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/TokenPair'
+                  - $ref: '#/components/schemas/CookieSessionResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/CsrfRejected'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/csrf:
+    get:
+      tags: [Authentication]
+      summary: Start a browser session's CSRF context
+      operationId: getCsrfToken
+      description: |
+        Sets a readable CSRF-token cookie and an HttpOnly context cookie. Send
+        the returned token in `X-CSRF-Token` for cookie-mode login, registration,
+        and subsequent unsafe requests. HTTPS deployments use `__Host-` cookie
+        names; local HTTP uses unprefixed names.
+      responses:
+        '200':
+          description: CSRF context created
+          headers:
+            Set-Cookie:
+              description: CSRF token and HttpOnly context cookies
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CsrfTokenResponse'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/auth/refresh:
+    post:
+      tags: [Authentication]
+      summary: Rotate a refresh token or browser session
+      operationId: refreshSession
+      description: |
+        Token clients send `refresh_token` in JSON and receive a new token pair.
+        Cookie clients send the refresh cookie and `X-CSRF-Token`; the response
+        contains only a rotated CSRF token and sets new session cookies.
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '200':
+          description: Session rotated
+          headers:
+            Set-Cookie:
+              description: New session cookies in cookie mode
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/TokenPair'
+                  - $ref: '#/components/schemas/CookieSessionResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/CsrfRejected'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/logout:
+    post:
+      tags: [Authentication]
+      summary: Revoke a refresh-token family or browser session
+      operationId: logout
+      description: Cookie clients must send `X-CSRF-Token`; token clients send the refresh token in JSON.
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LogoutRequest'
+      responses:
+        '200':
+          description: Session ended
+          headers:
+            Set-Cookie:
+              description: Expired session cookies in cookie mode
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LogoutResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/CsrfRejected'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/users/me:
+    get:
+      tags: [Users]
+      summary: Get the current user
+      operationId: getCurrentUser
+      security:
+        - bearerAuth: []
+        - localCookieSession: []
+        - secureCookieSession: []
+      responses:
+        '200':
+          description: Current user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/workspaces:
+    get:
+      tags: [Workspaces]
+      summary: List workspaces for the current user
+      operationId: listWorkspaces
+      security:
+        - bearerAuth: []
+        - localCookieSession: []
+        - secureCookieSession: []
+      responses:
+        '200':
+          description: Workspaces
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Workspace'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [Workspaces]
+      summary: Create a workspace
+      operationId: createWorkspace
+      security:
+        - bearerAuth: []
+        - localCookieSession: []
+        - secureCookieSession: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkspaceRequest'
+            example:
+              name: Design team
+      responses:
+        '201':
+          description: Workspace created; creator becomes owner
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Workspace'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/CsrfRejected'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/workspaces/{workspaceID}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceID'
+    get:
+      tags: [Workspaces]
+      summary: Get a workspace
+      operationId: getWorkspace
+      security:
+        - bearerAuth: []
+        - localCookieSession: []
+        - secureCookieSession: []
+      responses:
+        '200':
+          description: Workspace
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Workspace'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    put:
+      tags: [Workspaces]
+      summary: Rename a workspace
+      operationId: updateWorkspace
+      security:
+        - bearerAuth: []
+        - localCookieSession: []
+        - secureCookieSession: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkspaceRequest'
+      responses:
+        '200':
+          description: Updated workspace
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Workspace'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [Workspaces]
+      summary: Delete a workspace and its related data
+      operationId: deleteWorkspace
+      security:
+        - bearerAuth: []
+        - localCookieSession: []
+        - secureCookieSession: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '204':
+          description: Workspace deleted
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/workspaces/{workspaceID}/members:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceID'
+    get:
+      tags: [Members]
+      summary: List workspace members
+      operationId: listWorkspaceMembers
+      security:
+        - bearerAuth: []
+        - localCookieSession: []
+        - secureCookieSession: []
+      responses:
+        '200':
+          description: Members
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WorkspaceMember'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/workspaces/{workspaceID}/members/{userID}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceID'
+      - $ref: '#/components/parameters/UserID'
+    put:
+      tags: [Members]
+      summary: Change a member's role
+      operationId: updateWorkspaceMemberRole
+      security:
+        - bearerAuth: []
+        - localCookieSession: []
+        - secureCookieSession: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoleRequest'
+      responses:
+        '204':
+          description: Member role updated
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [Members]
+      summary: Remove a member from a workspace
+      operationId: removeWorkspaceMember
+      security:
+        - bearerAuth: []
+        - localCookieSession: []
+        - secureCookieSession: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '204':
+          description: Member removed
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/workspaces/{workspaceID}/invitations:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceID'
+    post:
+      tags: [Invitations]
+      summary: Create a workspace invitation
+      operationId: createWorkspaceInvitation
+      description: The invitation token is returned once; the API does not send email.
+      security:
+        - bearerAuth: []
+        - localCookieSession: []
+        - secureCookieSession: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateInvitationRequest'
+            example:
+              email: bob@example.com
+              role: editor
+      responses:
+        '201':
+          description: Invitation created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invitation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/workspaces/{workspaceID}/invitations/{invitationID}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceID'
+      - $ref: '#/components/parameters/InvitationID'
+    delete:
+      tags: [Invitations]
+      summary: Revoke a pending invitation
+      operationId: revokeWorkspaceInvitation
+      security:
+        - bearerAuth: []
+        - localCookieSession: []
+        - secureCookieSession: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '204':
+          description: Invitation revoked
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/workspace-invitations/accept:
+    post:
+      tags: [Invitations]
+      summary: Accept a workspace invitation
+      operationId: acceptWorkspaceInvitation
+      security:
+        - bearerAuth: []
+        - localCookieSession: []
+        - secureCookieSession: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AcceptInvitationRequest'
+      responses:
+        '204':
+          description: Invitation accepted
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/workspaces/{workspaceID}/documents:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceID'
+    get:
+      tags: [Documents]
+      summary: List documents in a workspace
+      operationId: listDocuments
+      security:
+        - bearerAuth: []
+        - localCookieSession: []
+        - secureCookieSession: []
+      responses:
+        '200':
+          description: Documents
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Document'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [Documents]
+      summary: Create a document
+      operationId: createDocument
+      security:
+        - bearerAuth: []
+        - localCookieSession: []
+        - secureCookieSession: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDocumentRequest'
+            example:
+              title: Planning
+              content: First draft
+      responses:
+        '201':
+          description: Document created at version 1
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Document'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/workspaces/{workspaceID}/documents/{documentID}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceID'
+      - $ref: '#/components/parameters/DocumentID'
+    get:
+      tags: [Documents]
+      summary: Get a document
+      operationId: getDocument
+      security:
+        - bearerAuth: []
+        - localCookieSession: []
+        - secureCookieSession: []
+      responses:
+        '200':
+          description: Document
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Document'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    put:
+      tags: [Documents]
+      summary: Replace document contents with optimistic version checking
+      operationId: updateDocument
+      description: A stale `expected_version` returns `409 Conflict`; clients should reload before retrying.
+      security:
+        - bearerAuth: []
+        - localCookieSession: []
+        - secureCookieSession: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateDocumentRequest'
+            example:
+              title: Planning
+              content: Revised draft
+              expected_version: 1
+      responses:
+        '200':
+          description: Updated document with an incremented version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Document'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [Documents]
+      summary: Delete a document at the expected version
+      operationId: deleteDocument
+      security:
+        - bearerAuth: []
+        - localCookieSession: []
+        - secureCookieSession: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+        - name: expected_version
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        '204':
+          description: Document deleted
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/workspaces/{workspaceID}/documents/{documentID}/presence:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceID'
+      - $ref: '#/components/parameters/DocumentID'
+    get:
+      tags: [Realtime]
+      summary: List users connected to a document
+      operationId: getDocumentPresence
+      security:
+        - bearerAuth: []
+        - localCookieSession: []
+        - secureCookieSession: []
+      responses:
+        '200':
+          description: Presence sessions grouped by user
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PresenceMember'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/workspaces/{workspaceID}/documents/{documentID}/live:
+    get:
+      tags: [Realtime]
+      summary: Open a realtime WebSocket connection
+      operationId: connectToDocumentLive
+      description: |
+        This route upgrades HTTP to WebSocket and is described here for
+        discovery only. Swagger UI does not send WebSocket messages. See the
+        README realtime section for the event and update message formats.
+      security:
+        - bearerAuth: []
+        - localCookieSession: []
+        - secureCookieSession: []
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceID'
+        - $ref: '#/components/parameters/DocumentID'
+      responses:
+        '101':
+          description: WebSocket protocol switched; first event is document.snapshot
+        '400':
+          description: Invalid WebSocket handshake
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Access token returned by token-mode login or refresh.
+    localCookieSession:
+      type: apiKey
+      in: cookie
+      name: cs_access
+      description: Local HTTP cookie session. Unsafe requests also require X-CSRF-Token.
+    secureCookieSession:
+      type: apiKey
+      in: cookie
+      name: __Host-cs_access
+      description: Secure HTTPS cookie session. Unsafe requests also require X-CSRF-Token.
+  parameters:
+    AuthMode:
+      name: X-Auth-Mode
+      in: header
+      required: false
+      description: Set to `cookie` to receive HttpOnly session cookies instead of JSON tokens.
+      schema:
+        type: string
+        enum: [cookie]
+    CsrfToken:
+      name: X-CSRF-Token
+      in: header
+      required: false
+      description: Required for cookie-mode login/register and every unsafe cookie-authenticated request.
+      schema:
+        type: string
+    WorkspaceID:
+      name: workspaceID
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    DocumentID:
+      name: documentID
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    UserID:
+      name: userID
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    InvitationID:
+      name: invitationID
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  responses:
+    BadRequest:
+      description: Invalid input, path identifier, body, or version
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: Missing or invalid authentication
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: Insufficient workspace permissions
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    CsrfRejected:
+      description: Missing or invalid CSRF token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: Resource conflict or stale document version
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ServiceUnavailable:
+      description: Required service is unavailable
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InternalError:
+      description: Unexpected server error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          const: ok
+    ReadinessResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          const: ready
+    RegisterRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password, display_name]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          minLength: 8
+          maxLength: 72
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 80
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+    RefreshRequest:
+      type: object
+      additionalProperties: false
+      required: [refresh_token]
+      properties:
+        refresh_token:
+          type: string
+    LogoutRequest:
+      type: object
+      additionalProperties: false
+      required: [refresh_token]
+      properties:
+        refresh_token:
+          type: string
+    TokenPair:
+      type: object
+      required: [access_token, refresh_token, token_type]
+      properties:
+        access_token:
+          type: string
+        refresh_token:
+          type: string
+        token_type:
+          type: string
+          const: Bearer
+    CookieSessionResponse:
+      type: object
+      required: [csrf_token]
+      properties:
+        csrf_token:
+          type: string
+          description: Rotated token to send in X-CSRF-Token.
+    CsrfTokenResponse:
+      type: object
+      required: [csrf_token]
+      properties:
+        csrf_token:
+          type: string
+    LogoutResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          const: logged out
+    User:
+      type: object
+      required: [id, email, display_name, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        display_name:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    WorkspaceRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+    Workspace:
+      type: object
+      required: [id, name, created_by, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        created_by:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    WorkspaceMember:
+      type: object
+      required: [user_id, display_name, role, joined_at]
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        display_name:
+          type: string
+        role:
+          $ref: '#/components/schemas/WorkspaceRole'
+        joined_at:
+          type: string
+          format: date-time
+    WorkspaceRole:
+      type: string
+      enum: [owner, admin, editor, viewer]
+    RoleRequest:
+      type: object
+      additionalProperties: false
+      required: [role]
+      properties:
+        role:
+          type: string
+          enum: [admin, editor, viewer]
+    CreateInvitationRequest:
+      type: object
+      additionalProperties: false
+      required: [email, role]
+      properties:
+        email:
+          type: string
+          format: email
+        role:
+          type: string
+          enum: [admin, editor, viewer]
+    Invitation:
+      type: object
+      required: [id, email, role, token, expires_at, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        role:
+          type: string
+          enum: [admin, editor, viewer]
+        token:
+          type: string
+          description: Return this token to the invited user through a trusted channel.
+        expires_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    AcceptInvitationRequest:
+      type: object
+      additionalProperties: false
+      required: [token]
+      properties:
+        token:
+          type: string
+    CreateDocumentRequest:
+      type: object
+      additionalProperties: false
+      required: [title, content]
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        content:
+          type: string
+    UpdateDocumentRequest:
+      type: object
+      additionalProperties: false
+      required: [title, content, expected_version]
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        content:
+          type: string
+        expected_version:
+          type: integer
+          minimum: 1
+    Document:
+      type: object
+      required: [id, workspace_id, title, content, version, created_by, updated_by, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        workspace_id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        content:
+          type: string
+        version:
+          type: integer
+          minimum: 1
+        created_by:
+          type: [string, 'null']
+          format: uuid
+        updated_by:
+          type: [string, 'null']
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    PresenceMember:
+      type: object
+      required: [user_id, sessions]
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        sessions:
+          type: integer
+          minimum: 1
