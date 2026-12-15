@@ -17,6 +17,7 @@
 - Получение профиля текущего пользователя.
 - Создание приглашений в рабочее пространство, принятие приглашения и отзыв неиспользованного приглашения.
 - CRUD документов в рабочих пространствах с optimistic locking по версии.
+- WebSocket-события изменений документов и Redis-based presence для подключённых участников.
 - PostgreSQL-схема для пользователей, рабочих пространств, участников и документов.
 - Подключение PostgreSQL и Redis.
 - Docker Compose для локального окружения.
@@ -26,12 +27,9 @@
 ### В разработке
 
 - CRUD для рабочих пространств.
-- Приглашение участников и управление ролями.
-- CRUD для документов.
-- Контроль версий документов и обработка конкурентных изменений.
-- WebSocket-соединения для real-time взаимодействия.
-- Redis Pub/Sub и управление присутствием пользователей.
-- Разделение realtime-компонента на отдельный сервис при появлении архитектурной необходимости.
+- NGINX reverse proxy.
+- Frontend.
+- Выделение realtime-компонента в отдельный сервис при появлении архитектурной необходимости.
 
 ## Технологический стек
 
@@ -39,7 +37,7 @@
 |---|---|
 | Go | Backend |
 | PostgreSQL | Основное постоянное хранилище |
-| Redis | Кэширование, Pub/Sub и временные данные в будущих realtime-сценариях |
+| Redis | Pub/Sub и временные данные для realtime-сценариев |
 | pgx / pgxpool | Работа с PostgreSQL |
 | go-redis | Redis client |
 | JWT / RS256 | Аутентификация |
@@ -48,7 +46,7 @@
 | GitHub Actions | CI |
 | slog | Структурированное логирование |
 
-**Планируемые технологии:** WebSockets, NGINX и gRPC. Они будут добавляться по мере появления соответствующих задач, а не просто ради расширения стека.
+**Планируемые технологии:** NGINX и gRPC. Они будут добавляться по мере появления соответствующих задач, а не просто ради расширения стека.
 
 ## Архитектура
 
@@ -66,6 +64,7 @@
 │   ├── platform/
 │   │   ├── auth/             # JWT infrastructure
 │   │   ├── database/         # PostgreSQL connection pool
+│   │   ├── realtime/         # Redis Pub/Sub и presence
 │   │   └── redis/            # Redis client
 │   └── transport/
 │       └── http/             # HTTP server, handlers, middleware
@@ -124,10 +123,14 @@ JWT подписывается приватным RSA-ключом, а пров�
 | `GET` | `/api/v1/workspaces/{workspaceID}/documents/{documentID}` | Получение документа | Bearer token; любой участник |
 | `PUT` | `/api/v1/workspaces/{workspaceID}/documents/{documentID}` | Изменение заголовка и содержимого с `expected_version` | Bearer token; owner/admin/editor |
 | `DELETE` | `/api/v1/workspaces/{workspaceID}/documents/{documentID}?expected_version=N` | Удаление документа с проверкой версии | Bearer token; owner/admin/editor |
+| `GET` | `/api/v1/workspaces/{workspaceID}/documents/{documentID}/live` | WebSocket-соединение для snapshot, обновлений и presence-событий | Bearer token; участник workspace |
+| `GET` | `/api/v1/workspaces/{workspaceID}/documents/{documentID}/presence` | Список подключённых пользователей документа | Bearer token; участник workspace |
 
 Токен приглашения возвращается только при создании. В PostgreSQL хранится его SHA-256-хеш; срок действия приглашения — семь дней. При принятии токена пользователь добавляется в workspace с назначенной ролью в одной транзакции.
 
 Документы начинают с версии `1`. Каждый успешный `PUT` увеличивает версию; клиент передаёт прочитанную версию в `expected_version`. Если документ уже менялся, API отвечает `409 Conflict`, и клиент может перечитать актуальное состояние. Viewer может читать документы, но не создавать, менять или удалять их.
+
+Realtime-клиент подключается к `.../live` с Bearer token в HTTP-заголовке и получает `document.snapshot`. Для изменения отправляет JSON-сообщение с `type: "update"`, `title`, `content` и `expected_version`. Сервер рассылает `document.updated`, `conflict`, `presence.joined` и `presence.left` через Redis Pub/Sub. Presence обновляется heartbeat-ом и автоматически истекает, если соединение пропало без штатного закрытия.
 
 Для защищённых endpoints используется заголовок:
 
@@ -285,9 +288,9 @@ GitHub Actions дополнительно запускает форматиро�
 - [x] Создание, принятие и отзыв приглашений в workspace
 - [x] CRUD документов
 - [x] Версионирование и защита от перезаписи устаревшей версией
-- [ ] WebSocket transport
-- [ ] Redis Pub/Sub и presence
-- [ ] Real-time синхронизация документов
+- [x] WebSocket transport
+- [x] Redis Pub/Sub и presence
+- [x] Real-time синхронизация документов
 - [ ] NGINX reverse proxy
 - [ ] Отдельный realtime gateway при необходимости
 - [ ] Frontend
