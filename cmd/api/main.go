@@ -12,6 +12,7 @@ import (
 	"github.com/bidmybl/collab-space/internal/config"
 	featureauth "github.com/bidmybl/collab-space/internal/features/auth"
 	"github.com/bidmybl/collab-space/internal/features/users"
+	"github.com/bidmybl/collab-space/internal/features/workspaces"
 	jwtauth "github.com/bidmybl/collab-space/internal/platform/auth"
 	"github.com/bidmybl/collab-space/internal/platform/database"
 	redisclient "github.com/bidmybl/collab-space/internal/platform/redis"
@@ -72,6 +73,9 @@ func run() error {
 	userRepository := users.NewPostgresRepository(pool)
 	userService := users.NewService(userRepository)
 
+	workspaceRepository := workspaces.NewPostgresRepository(pool)
+	workspaceService := workspaces.NewService(workspaceRepository)
+
 	privateKeyPEM, err := os.ReadFile(cfg.JWTPrivateKeyPath)
 	if err != nil {
 		return fmt.Errorf("read JWT private key: %w", err)
@@ -104,13 +108,14 @@ func run() error {
 		return fmt.Errorf("initialize refresh token service: %w", err)
 	}
 
-	server := httpserver.New(
+	server := httpserver.NewWithWorkspaces(
 		cfg.HTTPAddr,
 		pool,
 		redisClient,
 		userService,
 		jwtManager,
 		refreshTokenService,
+		workspaceService,
 	)
 
 	serverErr := make(chan error, 1)

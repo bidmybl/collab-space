@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bidmybl/collab-space/internal/features/auth"
+	"github.com/bidmybl/collab-space/internal/features/workspaces"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 )
@@ -32,6 +33,15 @@ type authenticator interface {
 	Revoke(ctx context.Context, rawToken string) error
 }
 
+type workspaceService interface {
+	Create(ctx context.Context, name, createdBy string) (workspaces.Workspace, error)
+	ListByUser(ctx context.Context, userID string) ([]workspaces.Workspace, error)
+	ListMembers(ctx context.Context, workspaceID, requesterID string) ([]workspaces.Member, error)
+	CreateInvitation(ctx context.Context, workspaceID, email, invitedBy string, role workspaces.Role) (workspaces.CreatedInvitation, error)
+	AcceptInvitation(ctx context.Context, token, userID string) error
+	RevokeInvitation(ctx context.Context, workspaceID, invitationID, requesterID string) error
+}
+
 type redisHealthChecker struct {
 	client *redis.Client
 }
@@ -41,12 +51,13 @@ func (r redisHealthChecker) Ping(ctx context.Context) error {
 }
 
 type Server struct {
-	server       *nethttp.Server
-	db           databasePinger
-	redis        redisPinger
-	userService  userAuthenticator
-	tokenManager tokenManager
-	authService  authenticator
+	server           *nethttp.Server
+	db               databasePinger
+	redis            redisPinger
+	userService      userAuthenticator
+	tokenManager     tokenManager
+	authService      authenticator
+	workspaceService workspaceService
 }
 
 func New(
@@ -57,13 +68,40 @@ func New(
 	tokenManager tokenManager,
 	authServices ...authenticator,
 ) *Server {
-	return newServer(
+	var authService authenticator
+
+	if len(authServices) > 0 {
+		authService = authServices[0]
+	}
+
+	return NewWithWorkspaces(
+		addr,
+		db,
+		redisClient,
+		userService,
+		tokenManager,
+		authService,
+		nil,
+	)
+}
+
+func NewWithWorkspaces(
+	addr string,
+	db *pgxpool.Pool,
+	redisClient *redis.Client,
+	userService userAuthenticator,
+	tokenManager tokenManager,
+	authService authenticator,
+	workspaceService workspaceService,
+) *Server {
+	return newServerWithWorkspaces(
 		addr,
 		db,
 		redisHealthChecker{client: redisClient},
 		userService,
 		tokenManager,
-		authServices...,
+		authService,
+		workspaceService,
 	)
 }
 
@@ -75,15 +113,39 @@ func newServer(
 	tokenManager tokenManager,
 	authServices ...authenticator,
 ) *Server {
-	s := &Server{
-		db:           db,
-		redis:        redisClient,
-		userService:  userService,
-		tokenManager: tokenManager,
-	}
+	var authService authenticator
 
 	if len(authServices) > 0 {
-		s.authService = authServices[0]
+		authService = authServices[0]
+	}
+
+	return newServerWithWorkspaces(
+		addr,
+		db,
+		redisClient,
+		userService,
+		tokenManager,
+		authService,
+		nil,
+	)
+}
+
+func newServerWithWorkspaces(
+	addr string,
+	db databasePinger,
+	redisClient redisPinger,
+	userService userAuthenticator,
+	tokenManager tokenManager,
+	authService authenticator,
+	workspaceService workspaceService,
+) *Server {
+	s := &Server{
+		db:               db,
+		redis:            redisClient,
+		userService:      userService,
+		tokenManager:     tokenManager,
+		authService:      authService,
+		workspaceService: workspaceService,
 	}
 
 	mux := nethttp.NewServeMux()
@@ -97,6 +159,24 @@ func newServer(
 		"GET /api/v1/users/me",
 		s.authenticate(nethttp.HandlerFunc(s.currentUser)),
 	)
+	mux.Handle(
+		"POST /api/v1/workspaces",
+		s.authenticate(nethttp.HandlerFunc(s.createWorkspace)),
+	)
+	mux.Handle(
+		"GET /api/v1/workspaces",
+		s.authenticate(nethttp.HandlerFunc(s.listWorkspaces)),
+	)
+	mux.Handle(
+		"GET /api/v1/workspaces/{workspaceID}/members",
+		s.authenticate(nethttp.HandlerFunc(s.listWorkspaceMembers)),
+	)
+	mux.Handle(
+		"POST /api/v1/workspaces/{workspaceID}/invitations",
+		s.authenticate(nethttp.HandlerFunc(s.createWorkspaceInvitation)),
+	)
+	mux.Handle("POST /api/v1/workspace-invitations/accept", s.authenticate(nethttp.HandlerFunc(s.acceptWorkspaceInvitation)))
+	mux.Handle("DELETE /api/v1/workspaces/{workspaceID}/invitations/{invitationID}", s.authenticate(nethttp.HandlerFunc(s.revokeWorkspaceInvitation)))
 
 	s.server = &nethttp.Server{
 		Addr:              addr,

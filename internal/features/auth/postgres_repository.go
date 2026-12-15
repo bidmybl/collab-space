@@ -115,8 +115,6 @@ func (r *PostgresRepository) Rotate(
 		return RefreshToken{}, fmt.Errorf("get refresh token for rotation: %w", err)
 	}
 
-	// A consumed token was presented again.
-	// Revoke every token belonging to this session.
 	if consumedAt != nil {
 		const revokeFamilyQuery = `
 			UPDATE refresh_tokens

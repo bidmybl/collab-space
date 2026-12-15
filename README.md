@@ -15,6 +15,7 @@
 - Refresh token rotation с обнаружением повторного использования токенов.
 - Отзыв refresh token family при выходе из аккаунта или обнаружении повторного использования.
 - Получение профиля текущего пользователя.
+- Создание приглашений в рабочее пространство, принятие приглашения и отзыв неиспользованного приглашения.
 - PostgreSQL-схема для пользователей, рабочих пространств, участников и документов.
 - Подключение PostgreSQL и Redis.
 - Docker Compose для локального окружения.
@@ -112,6 +113,11 @@ JWT подписывается приватным RSA-ключом, а пров�
 | `POST` | `/api/v1/auth/refresh` | Обновление пары токенов | Public |
 | `POST` | `/api/v1/auth/logout` | Отзыв refresh token family | Public |
 | `GET` | `/api/v1/users/me` | Получение профиля текущего пользователя | Bearer token |
+| `POST` | `/api/v1/workspaces/{workspaceID}/invitations` | Создание приглашения с ролью `admin`, `editor` или `viewer` | Bearer token; owner/admin workspace |
+| `POST` | `/api/v1/workspace-invitations/accept` | Принятие приглашения по токену | Bearer token; email аккаунта должен совпадать с приглашением |
+| `DELETE` | `/api/v1/workspaces/{workspaceID}/invitations/{invitationID}` | Отзыв приглашения, которое ещё не приняли | Bearer token; owner/admin workspace |
+
+Токен приглашения возвращается только при создании. В PostgreSQL хранится его SHA-256-хеш; срок действия приглашения — семь дней. При принятии токена пользователь добавляется в workspace с назначенной ролью в одной транзакции.
 
 Для защищённых endpoints используется заголовок:
 
@@ -264,7 +270,8 @@ GitHub Actions дополнительно запускает форматиро�
 - [x] Unit и integration tests
 - [x] GitHub Actions CI
 - [ ] CRUD рабочих пространств
-- [ ] Участники, приглашения и RBAC
+- [ ] Управление участниками и полный RBAC
+- [x] Создание, принятие и отзыв приглашений в workspace
 - [ ] CRUD документов
 - [ ] Версионирование и конкурентное обновление документов
 - [ ] WebSocket transport

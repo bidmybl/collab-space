@@ -1,4 +1,4 @@
-DROP TABLE IF EXISTS documents;
-DROP TABLE IF EXISTS workspace_members;
-DROP TABLE IF EXISTS workspaces;
-DROP TABLE IF EXISTS users;
+DROP TABLE documents;
+DROP TABLE workspace_members;
+DROP TABLE workspaces;
+DROP TABLE users;

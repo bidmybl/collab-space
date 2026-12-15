@@ -25,12 +25,12 @@ func setupTestRepository(t *testing.T) *PostgresRepository {
 
 	pool, err := pgxpool.New(ctx, databaseURL)
 	if err != nil {
-		t.Fatalf("create test database pool: %v", err)
+		t.Skipf("PostgreSQL is unavailable: create test database pool: %v", err)
 	}
 
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
-		t.Fatalf("ping test database: %v", err)
+		t.Skipf("PostgreSQL is unavailable: ping test database: %v", err)
 	}
 
 	t.Cleanup(pool.Close)
