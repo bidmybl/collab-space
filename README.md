@@ -22,13 +22,12 @@
 - PostgreSQL-схема для пользователей, рабочих пространств, участников и документов.
 - Подключение PostgreSQL и Redis.
 - Docker Compose для локального окружения.
+- NGINX reverse proxy для HTTP API и WebSocket-соединений.
 - Healthcheck и readiness endpoints.
 - Автоматические тесты и CI pipeline.
 
 ### В разработке
 
-- NGINX reverse proxy.
-- Frontend.
 - Выделение realtime-компонента в отдельный сервис при появлении архитектурной необходимости.
 
 ## Технологический стек
@@ -42,11 +41,12 @@
 | go-redis | Redis client |
 | JWT / RS256 | Аутентификация |
 | Docker / Docker Compose | Контейнеризация и локальное окружение |
+| NGINX | Reverse proxy для HTTP API и WebSocket |
 | golang-migrate | Миграции базы данных |
 | GitHub Actions | CI |
 | slog | Структурированное логирование |
 
-**Планируемые технологии:** NGINX и gRPC. Они будут добавляться по мере появления соответствующих задач, а не просто ради расширения стека.
+**Планируемая технология:** gRPC. Она будет добавлена при появлении соответствующей задачи.
 
 ## Архитектура
 
@@ -72,6 +72,7 @@
 │   └── transport/
 │       └── http/             # HTTP server, handlers, middleware
 ├── migrations/               # SQL migrations
+├── nginx/                    # Reverse proxy и WebSocket routing
 ├── .github/workflows/        # CI workflows
 ├── Dockerfile
 ├── docker-compose.yml
@@ -152,6 +153,8 @@ JWT подписывается приватным RSA-ключом, а пров�
 
 Realtime-клиент подключается к `.../live` с Bearer token в HTTP-заголовке и получает `document.snapshot`. Для изменения отправляет JSON-сообщение с `type: "update"`, `title`, `content` и `expected_version`. Сервер рассылает `document.updated`, `conflict`, `presence.joined` и `presence.left` через Redis Pub/Sub. Presence обновляется heartbeat-ом и автоматически истекает, если соединение пропало без штатного закрытия.
 
+HTTP API и WebSocket доступны через NGINX. Он передаёт HTTP-запросы приложению и проксирует WebSocket upgrade для маршрутов рабочих пространств, сохраняя исходный `Host` и передавая `X-Forwarded-*` заголовки. Порт API напрямую на хост не публикуется; локальный вход в приложение доступен через `HTTP_PORT` (по умолчанию `8080`).
+
 Для защищённых endpoints используется заголовок:
 
 ```http
@@ -216,13 +219,15 @@ openssl pkey \
 LOCAL_UID=$(id -u) LOCAL_GID=$(id -g) docker compose up -d --build
 ```
 
-Docker Compose поднимет PostgreSQL и Redis, применит миграции и запустит API.
+Docker Compose поднимет PostgreSQL и Redis, применит миграции, запустит API и откроет вход через NGINX.
 
 После запуска API будет доступен по адресу:
 
 ```text
 http://localhost:8080
 ```
+
+Входящие запросы принимает NGINX; API доступен внутри Docker Compose сети. Чтобы изменить локальный порт, задай `HTTP_PORT` в `.env`. При настройке TLS на reverse proxy установи `COOKIE_SECURE=true`, чтобы браузерные cookies использовали атрибут `Secure`.
 
 Проверить состояние приложения:
 
@@ -317,9 +322,8 @@ GitHub Actions дополнительно запускает форматиро�
 - [x] WebSocket transport
 - [x] Redis Pub/Sub и presence
 - [x] Real-time синхронизация документов
-- [ ] NGINX reverse proxy
+- [x] NGINX reverse proxy
 - [ ] Отдельный realtime gateway при необходимости
-- [ ] Frontend
 - [ ] Observability и deployment
 
 ---
