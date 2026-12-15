@@ -16,6 +16,8 @@ type Config struct {
 	JWTPrivateKeyPath string
 	JWTPublicKeyPath  string
 	JWTTTL            time.Duration
+	CSRFSecret        string
+	CookieSecure      bool
 }
 
 func Load() (Config, error) {
@@ -32,6 +34,19 @@ func Load() (Config, error) {
 	jwtPublicKeyPath := os.Getenv("JWT_PUBLIC_KEY_PATH")
 	if jwtPublicKeyPath == "" {
 		return Config{}, fmt.Errorf("JWT_PUBLIC_KEY_PATH is required")
+	}
+
+	csrfSecret := os.Getenv("CSRF_SECRET")
+	if len(csrfSecret) < 32 {
+		return Config{}, fmt.Errorf("CSRF_SECRET must contain at least 32 bytes")
+	}
+	cookieSecure := true
+	if value := os.Getenv("COOKIE_SECURE"); value != "" {
+		parsed, err := strconv.ParseBool(value)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid COOKIE_SECURE: %w", err)
+		}
+		cookieSecure = parsed
 	}
 
 	jwtTTL := 15 * time.Minute
@@ -79,5 +94,7 @@ func Load() (Config, error) {
 		JWTPrivateKeyPath: jwtPrivateKeyPath,
 		JWTPublicKeyPath:  jwtPublicKeyPath,
 		JWTTTL:            jwtTTL,
+		CSRFSecret:        csrfSecret,
+		CookieSecure:      cookieSecure,
 	}, nil
 }

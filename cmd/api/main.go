@@ -15,6 +15,7 @@ import (
 	"github.com/bidmybl/collab-space/internal/features/users"
 	"github.com/bidmybl/collab-space/internal/features/workspaces"
 	jwtauth "github.com/bidmybl/collab-space/internal/platform/auth"
+	platformcsrf "github.com/bidmybl/collab-space/internal/platform/csrf"
 	"github.com/bidmybl/collab-space/internal/platform/database"
 	"github.com/bidmybl/collab-space/internal/platform/realtime"
 	redisclient "github.com/bidmybl/collab-space/internal/platform/redis"
@@ -112,8 +113,12 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("initialize refresh token service: %w", err)
 	}
+	csrfManager, err := platformcsrf.NewManager(cfg.CSRFSecret)
+	if err != nil {
+		return fmt.Errorf("initialize CSRF manager: %w", err)
+	}
 
-	server := httpserver.NewWithRealtime(
+	server := httpserver.NewWithCookieSessions(
 		cfg.HTTPAddr,
 		pool,
 		redisClient,
@@ -123,6 +128,12 @@ func run() error {
 		workspaceService,
 		documentService,
 		realtimeHub,
+		csrfManager,
+		httpserver.CookieSessionOptions{
+			Secure:          cfg.CookieSecure,
+			AccessTokenTTL:  cfg.JWTTTL,
+			RefreshTokenTTL: 30 * 24 * time.Hour,
+		},
 	)
 
 	serverErr := make(chan error, 1)

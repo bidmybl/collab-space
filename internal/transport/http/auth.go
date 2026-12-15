@@ -87,6 +87,13 @@ func decodeJSON(w nethttp.ResponseWriter, r *nethttp.Request, dst any) bool {
 }
 
 func (s *Server) register(w nethttp.ResponseWriter, r *nethttp.Request) {
+	if s.rejectUnsupportedAuthMode(w, r) {
+		return
+	}
+	if s.cookieModeRequested(r) && !s.validateCSRFRequest(r) {
+		writeJSON(w, nethttp.StatusForbidden, map[string]string{"error": "missing or invalid CSRF token"})
+		return
+	}
 	var req registerRequest
 	if !decodeJSON(w, r, &req) {
 		return
@@ -138,6 +145,18 @@ func (s *Server) register(w nethttp.ResponseWriter, r *nethttp.Request) {
 }
 
 func (s *Server) login(w nethttp.ResponseWriter, r *nethttp.Request) {
+	if s.rejectUnsupportedAuthMode(w, r) {
+		return
+	}
+	cookieMode := s.cookieModeRequested(r)
+	if cookieMode && (s.cookieSessions == nil || s.csrfManager == nil) {
+		writeJSON(w, nethttp.StatusServiceUnavailable, map[string]string{"error": "cookie sessions are unavailable"})
+		return
+	}
+	if cookieMode && !s.validateCSRFRequest(r) {
+		writeJSON(w, nethttp.StatusForbidden, map[string]string{"error": "missing or invalid CSRF token"})
+		return
+	}
 	var req loginRequest
 	if !decodeJSON(w, r, &req) {
 		return
@@ -175,13 +194,38 @@ func (s *Server) login(w nethttp.ResponseWriter, r *nethttp.Request) {
 		return
 	}
 
+	if cookieMode {
+		csrfToken, err := s.setSessionCookies(w, pair.AccessToken, pair.RefreshToken)
+		if err != nil {
+			writeJSON(w, nethttp.StatusInternalServerError, map[string]string{"error": "unable to create browser session"})
+			return
+		}
+		writeJSON(w, nethttp.StatusOK, map[string]string{"csrf_token": csrfToken})
+		return
+	}
 	writeJSON(w, nethttp.StatusOK, pair)
 }
 
 func (s *Server) refresh(w nethttp.ResponseWriter, r *nethttp.Request) {
-	var req refreshRequest
-	if !decodeJSON(w, r, &req) {
+	if s.rejectUnsupportedAuthMode(w, r) {
 		return
+	}
+	names := s.cookies()
+	refreshCookie, cookieErr := r.Cookie(names.refresh)
+	cookieMode := s.cookieSessions != nil && cookieErr == nil
+	refreshToken := ""
+	if cookieMode {
+		if !s.validateCSRFRequest(r) {
+			writeJSON(w, nethttp.StatusForbidden, map[string]string{"error": "missing or invalid CSRF token"})
+			return
+		}
+		refreshToken = refreshCookie.Value
+	} else {
+		var req refreshRequest
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+		refreshToken = req.RefreshToken
 	}
 
 	if s.authService == nil {
@@ -191,9 +235,12 @@ func (s *Server) refresh(w nethttp.ResponseWriter, r *nethttp.Request) {
 		return
 	}
 
-	pair, err := s.authService.Refresh(r.Context(), req.RefreshToken)
+	pair, err := s.authService.Refresh(r.Context(), refreshToken)
 	if err != nil {
 		if errors.Is(err, featureauth.ErrInvalidRefreshToken) {
+			if cookieMode {
+				s.clearSessionCookies(w)
+			}
 			writeJSON(w, nethttp.StatusUnauthorized, map[string]string{
 				"error": "invalid refresh token",
 			})
@@ -202,6 +249,9 @@ func (s *Server) refresh(w nethttp.ResponseWriter, r *nethttp.Request) {
 
 		if errors.Is(err, featureauth.ErrRefreshTokenReuse) {
 			slog.Warn("refresh token reuse detected")
+			if cookieMode {
+				s.clearSessionCookies(w)
+			}
 			writeJSON(w, nethttp.StatusUnauthorized, map[string]string{
 				"error": "refresh token reuse detected; session revoked",
 			})
@@ -215,13 +265,38 @@ func (s *Server) refresh(w nethttp.ResponseWriter, r *nethttp.Request) {
 		return
 	}
 
+	if cookieMode {
+		csrfToken, err := s.setSessionCookies(w, pair.AccessToken, pair.RefreshToken)
+		if err != nil {
+			writeJSON(w, nethttp.StatusInternalServerError, map[string]string{"error": "unable to rotate browser session"})
+			return
+		}
+		writeJSON(w, nethttp.StatusOK, map[string]string{"csrf_token": csrfToken})
+		return
+	}
 	writeJSON(w, nethttp.StatusOK, pair)
 }
 
 func (s *Server) logout(w nethttp.ResponseWriter, r *nethttp.Request) {
-	var req logoutRequest
-	if !decodeJSON(w, r, &req) {
+	if s.rejectUnsupportedAuthMode(w, r) {
 		return
+	}
+	names := s.cookies()
+	refreshCookie, cookieErr := r.Cookie(names.refresh)
+	cookieMode := s.cookieSessions != nil && cookieErr == nil
+	refreshToken := ""
+	if cookieMode {
+		if !s.validateCSRFRequest(r) {
+			writeJSON(w, nethttp.StatusForbidden, map[string]string{"error": "missing or invalid CSRF token"})
+			return
+		}
+		refreshToken = refreshCookie.Value
+	} else {
+		var req logoutRequest
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+		refreshToken = req.RefreshToken
 	}
 
 	if s.authService == nil {
@@ -231,8 +306,11 @@ func (s *Server) logout(w nethttp.ResponseWriter, r *nethttp.Request) {
 		return
 	}
 
-	if err := s.authService.Revoke(r.Context(), req.RefreshToken); err != nil {
+	if err := s.authService.Revoke(r.Context(), refreshToken); err != nil {
 		if errors.Is(err, featureauth.ErrInvalidRefreshToken) {
+			if cookieMode {
+				s.clearSessionCookies(w)
+			}
 			writeJSON(w, nethttp.StatusUnauthorized, map[string]string{
 				"error": "invalid refresh token",
 			})
@@ -244,6 +322,9 @@ func (s *Server) logout(w nethttp.ResponseWriter, r *nethttp.Request) {
 			"error": "internal server error",
 		})
 		return
+	}
+	if cookieMode {
+		s.clearSessionCookies(w)
 	}
 
 	writeJSON(w, nethttp.StatusOK, map[string]string{

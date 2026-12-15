@@ -8,6 +8,7 @@ import (
 const (
 	testPrivateKeyPath = "secrets/jwt_private.pem"
 	testPublicKeyPath  = "secrets/jwt_public.pem"
+	testCSRFSecret     = "01234567890123456789012345678901"
 )
 
 func TestLoad(t *testing.T) {
@@ -23,6 +24,7 @@ func TestLoad(t *testing.T) {
 				"DATABASE_URL":         "postgres://localhost/collabspace",
 				"JWT_PRIVATE_KEY_PATH": testPrivateKeyPath,
 				"JWT_PUBLIC_KEY_PATH":  testPublicKeyPath,
+				"CSRF_SECRET":          testCSRFSecret,
 			},
 			want: Config{
 				DatabaseURL:       "postgres://localhost/collabspace",
@@ -32,6 +34,8 @@ func TestLoad(t *testing.T) {
 				JWTPrivateKeyPath: testPrivateKeyPath,
 				JWTPublicKeyPath:  testPublicKeyPath,
 				JWTTTL:            15 * time.Minute,
+				CSRFSecret:        testCSRFSecret,
+				CookieSecure:      true,
 			},
 		},
 		{
@@ -45,6 +49,8 @@ func TestLoad(t *testing.T) {
 				"JWT_PRIVATE_KEY_PATH": testPrivateKeyPath,
 				"JWT_PUBLIC_KEY_PATH":  testPublicKeyPath,
 				"JWT_TTL":              "30m",
+				"CSRF_SECRET":          testCSRFSecret,
+				"COOKIE_SECURE":        "false",
 			},
 			want: Config{
 				DatabaseURL:       "postgres://localhost/collabspace",
@@ -55,6 +61,8 @@ func TestLoad(t *testing.T) {
 				JWTPrivateKeyPath: testPrivateKeyPath,
 				JWTPublicKeyPath:  testPublicKeyPath,
 				JWTTTL:            30 * time.Minute,
+				CSRFSecret:        testCSRFSecret,
+				CookieSecure:      false,
 			},
 		},
 		{
@@ -121,6 +129,27 @@ func TestLoad(t *testing.T) {
 			},
 			wantErr: true,
 		},
+		{
+			name: "missing csrf secret",
+			env: map[string]string{
+				"DATABASE_URL":         "postgres://localhost/collabspace",
+				"JWT_PRIVATE_KEY_PATH": testPrivateKeyPath,
+				"JWT_PUBLIC_KEY_PATH":  testPublicKeyPath,
+				"CSRF_SECRET":          "",
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid cookie secure",
+			env: map[string]string{
+				"DATABASE_URL":         "postgres://localhost/collabspace",
+				"JWT_PRIVATE_KEY_PATH": testPrivateKeyPath,
+				"JWT_PUBLIC_KEY_PATH":  testPublicKeyPath,
+				"CSRF_SECRET":          testCSRFSecret,
+				"COOKIE_SECURE":        "sometimes",
+			},
+			wantErr: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -133,6 +162,8 @@ func TestLoad(t *testing.T) {
 			t.Setenv("JWT_PRIVATE_KEY_PATH", "")
 			t.Setenv("JWT_PUBLIC_KEY_PATH", "")
 			t.Setenv("JWT_TTL", "")
+			t.Setenv("CSRF_SECRET", testCSRFSecret)
+			t.Setenv("COOKIE_SECURE", "")
 
 			for key, value := range tt.env {
 				t.Setenv(key, value)
