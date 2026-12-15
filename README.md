@@ -14,6 +14,7 @@
 - Access tokens с ограниченным временем жизни.
 - Refresh token rotation с обнаружением повторного использования токенов.
 - Отзыв refresh token family при выходе из аккаунта или обнаружении повторного использования.
+- HttpOnly cookie-сессии с подписанной CSRF-защитой для браузерных клиентов.
 - Получение профиля текущего пользователя.
 - Создание приглашений в рабочее пространство, принятие приглашения и отзыв неиспользованного приглашения.
 - CRUD документов в рабочих пространствах с optimistic locking по версии.
@@ -64,6 +65,7 @@
 │   │   └── users/            # Пользователи и бизнес-логика
 │   ├── platform/
 │   │   ├── auth/             # JWT infrastructure
+│   │   ├── csrf/             # Подписанные CSRF-токены
 │   │   ├── database/         # PostgreSQL connection pool
 │   │   ├── realtime/         # Redis Pub/Sub и presence
 │   │   └── redis/            # Redis client
@@ -110,7 +112,8 @@ JWT подписывается приватным RSA-ключом, а пров�
 | `GET` | `/health` | Проверка работоспособности процесса | Public |
 | `GET` | `/ready` | Проверка готовности PostgreSQL и Redis | Public |
 | `POST` | `/api/v1/auth/register` | Регистрация пользователя | Public |
-| `POST` | `/api/v1/auth/login` | Вход и получение пары токенов | Public |
+| `POST` | `/api/v1/auth/login` | Вход: токены в JSON или HttpOnly cookies | Public |
+| `GET` | `/api/v1/auth/csrf` | Выдача CSRF-токена и контекстной cookie для браузерного входа | Public |
 | `POST` | `/api/v1/auth/refresh` | Обновление пары токенов | Public |
 | `POST` | `/api/v1/auth/logout` | Отзыв refresh token family | Public |
 | `GET` | `/api/v1/users/me` | Получение профиля текущего пользователя | Bearer token |
@@ -155,7 +158,7 @@ Realtime-клиент подключается к `.../live` с Bearer token в 
 Authorization: Bearer <access_token>
 ```
 
-Refresh token передаётся в JSON body запросов refresh и logout. Это текущий вариант для разработки и тестирования; браузерный сценарий с HttpOnly cookies и CSRF-защитой ещё не реализован.
+API-клиенты могут продолжать передавать `Authorization: Bearer <access_token>` и refresh token в JSON body запросов refresh/logout. Для браузера доступен cookie-режим: сначала запросите `GET /api/v1/auth/csrf`, затем отправьте полученный `csrf_token` в `X-CSRF-Token` и укажите `X-Auth-Mode: cookie` при входе или регистрации. Сервер установит access и refresh tokens в HttpOnly cookies и вернёт только новый CSRF-токен. Для последующих изменяющих запросов браузер автоматически отправляет cookies, а клиент должен передавать актуальный CSRF-токен в `X-CSRF-Token`. Refresh и logout в cookie-режиме также требуют этот заголовок; после refresh токен CSRF ротируется. Cookie имеют `SameSite=Lax`; CSRF-токен подписан сервером и связан с отдельной HttpOnly cookie. WebSocket-подключения с cookie-сессией дополнительно проверяют `Origin`.
 
 ## Локальный запуск
 
@@ -181,7 +184,13 @@ cd collab-space
 cp .env.example .env
 ```
 
-Укажи `POSTGRES_PASSWORD` в `.env`. Остальные параметры при необходимости можно настроить там же.
+Укажи `POSTGRES_PASSWORD` в `.env` и сгенерируй секрет CSRF:
+
+```bash
+openssl rand -hex 32
+```
+
+Сохрани результат в `CSRF_SECRET`. Локальный Docker Compose использует `COOKIE_SECURE=false`, поскольку API доступен по HTTP. В окружении с HTTPS установи `COOKIE_SECURE=true`; тогда cookies получают префикс `__Host-` и атрибут `Secure`.
 
 ### 3. Генерация JWT-ключей
 

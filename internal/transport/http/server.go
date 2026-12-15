@@ -11,6 +11,7 @@ import (
 	"github.com/bidmybl/collab-space/internal/features/auth"
 	"github.com/bidmybl/collab-space/internal/features/documents"
 	"github.com/bidmybl/collab-space/internal/features/workspaces"
+	platformcsrf "github.com/bidmybl/collab-space/internal/platform/csrf"
 	"github.com/bidmybl/collab-space/internal/platform/realtime"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
@@ -33,6 +34,23 @@ type authenticator interface {
 	Issue(ctx context.Context, userID string) (auth.TokenPair, error)
 	Refresh(ctx context.Context, rawToken string) (auth.TokenPair, error)
 	Revoke(ctx context.Context, rawToken string) error
+}
+
+type csrfTokenManager interface {
+	NewContext() (string, error)
+	Generate(contextID string) (string, error)
+	Validate(token, contextID string) bool
+}
+
+type CookieSessionOptions struct {
+	Secure          bool
+	AccessTokenTTL  time.Duration
+	RefreshTokenTTL time.Duration
+}
+
+type cookieSessionConfig struct {
+	manager csrfTokenManager
+	options CookieSessionOptions
 }
 
 type workspaceService interface {
@@ -78,6 +96,8 @@ type Server struct {
 	workspaceService workspaceService
 	documentService  documentService
 	realtimeHub      *realtime.Hub
+	csrfManager      csrfTokenManager
+	cookieSessions   *CookieSessionOptions
 }
 
 func New(
@@ -136,6 +156,10 @@ func NewWithRealtime(addr string, db *pgxpool.Pool, redisClient *redis.Client, u
 	return newServerWithFeatures(addr, db, redisHealthChecker{client: redisClient}, userService, tokenManager, authService, workspaceService, documentService, realtimeHub)
 }
 
+func NewWithCookieSessions(addr string, db *pgxpool.Pool, redisClient *redis.Client, userService userAuthenticator, tokenManager tokenManager, authService authenticator, workspaceService workspaceService, documentService documentService, realtimeHub *realtime.Hub, csrfManager *platformcsrf.Manager, options CookieSessionOptions) *Server {
+	return newServerWithFeatures(addr, db, redisHealthChecker{client: redisClient}, userService, tokenManager, authService, workspaceService, documentService, realtimeHub, cookieSessionConfig{manager: csrfManager, options: options})
+}
+
 func newServer(
 	addr string,
 	db databasePinger,
@@ -190,6 +214,7 @@ func newServerWithFeatures(
 	workspaceService workspaceService,
 	documentService documentService,
 	realtimeHub *realtime.Hub,
+	cookieConfigs ...cookieSessionConfig,
 ) *Server {
 	s := &Server{
 		db:               db,
@@ -201,12 +226,17 @@ func newServerWithFeatures(
 		documentService:  documentService,
 		realtimeHub:      realtimeHub,
 	}
+	if len(cookieConfigs) > 0 {
+		s.csrfManager = cookieConfigs[0].manager
+		s.cookieSessions = &cookieConfigs[0].options
+	}
 
 	mux := nethttp.NewServeMux()
 	mux.HandleFunc("GET /health", s.health)
 	mux.HandleFunc("GET /ready", s.ready)
 	mux.HandleFunc("POST /api/v1/auth/register", s.register)
 	mux.HandleFunc("POST /api/v1/auth/login", s.login)
+	mux.HandleFunc("GET /api/v1/auth/csrf", s.issueCSRFToken)
 	mux.HandleFunc("POST /api/v1/auth/refresh", s.refresh)
 	mux.HandleFunc("POST /api/v1/auth/logout", s.logout)
 	mux.Handle(

@@ -8,6 +8,8 @@ import (
 	"errors"
 	"log/slog"
 	nethttp "net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/bidmybl/collab-space/internal/features/documents"
@@ -58,6 +60,10 @@ func (s *Server) documentLive(w nethttp.ResponseWriter, r *nethttp.Request) {
 	userID, ok := r.Context().Value(userIDContextKey).(string)
 	if !ok || userID == "" {
 		writeJSON(w, nethttp.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	if cookieAuth, _ := r.Context().Value(cookieAuthContextKey).(bool); cookieAuth && !sameOrigin(r) {
+		writeJSON(w, nethttp.StatusForbidden, map[string]string{"error": "cross-origin WebSocket request rejected"})
 		return
 	}
 	if s.documentService == nil || s.realtimeHub == nil {
@@ -168,6 +174,18 @@ func (s *Server) documentLive(w nethttp.ResponseWriter, r *nethttp.Request) {
 			}
 		}
 	}
+}
+
+func sameOrigin(r *nethttp.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return false
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return false
+	}
+	return strings.EqualFold(parsed.Host, r.Host)
 }
 
 func (s *Server) publishDocumentEvent(ctx context.Context, documentID string, event documentLiveEvent) error {
