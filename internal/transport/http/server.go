@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bidmybl/collab-space/internal/features/auth"
+	"github.com/bidmybl/collab-space/internal/features/documents"
 	"github.com/bidmybl/collab-space/internal/features/workspaces"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
@@ -44,6 +45,14 @@ type workspaceService interface {
 	RemoveMember(ctx context.Context, workspaceID, memberID, requesterID string) error
 }
 
+type documentService interface {
+	Create(context.Context, string, string, string, string) (documents.Document, error)
+	ListByWorkspace(context.Context, string, string) ([]documents.Document, error)
+	Get(context.Context, string, string, string) (documents.Document, error)
+	Update(context.Context, string, string, string, string, string, int) (documents.Document, error)
+	Delete(context.Context, string, string, string, int) error
+}
+
 type redisHealthChecker struct {
 	client *redis.Client
 }
@@ -60,6 +69,7 @@ type Server struct {
 	tokenManager     tokenManager
 	authService      authenticator
 	workspaceService workspaceService
+	documentService  documentService
 }
 
 func New(
@@ -95,6 +105,7 @@ func NewWithWorkspaces(
 	tokenManager tokenManager,
 	authService authenticator,
 	workspaceService workspaceService,
+	documentServices ...documentService,
 ) *Server {
 	return newServerWithWorkspaces(
 		addr,
@@ -104,6 +115,7 @@ func NewWithWorkspaces(
 		tokenManager,
 		authService,
 		workspaceService,
+		documentServices...,
 	)
 }
 
@@ -140,7 +152,12 @@ func newServerWithWorkspaces(
 	tokenManager tokenManager,
 	authService authenticator,
 	workspaceService workspaceService,
+	documentServices ...documentService,
 ) *Server {
+	var docs documentService
+	if len(documentServices) > 0 {
+		docs = documentServices[0]
+	}
 	s := &Server{
 		db:               db,
 		redis:            redisClient,
@@ -148,6 +165,7 @@ func newServerWithWorkspaces(
 		tokenManager:     tokenManager,
 		authService:      authService,
 		workspaceService: workspaceService,
+		documentService:  docs,
 	}
 
 	mux := nethttp.NewServeMux()
@@ -175,6 +193,11 @@ func newServerWithWorkspaces(
 	)
 	mux.Handle("PUT /api/v1/workspaces/{workspaceID}/members/{userID}", s.authenticate(nethttp.HandlerFunc(s.updateWorkspaceMemberRole)))
 	mux.Handle("DELETE /api/v1/workspaces/{workspaceID}/members/{userID}", s.authenticate(nethttp.HandlerFunc(s.removeWorkspaceMember)))
+	mux.Handle("POST /api/v1/workspaces/{workspaceID}/documents", s.authenticate(nethttp.HandlerFunc(s.createDocument)))
+	mux.Handle("GET /api/v1/workspaces/{workspaceID}/documents", s.authenticate(nethttp.HandlerFunc(s.listDocuments)))
+	mux.Handle("GET /api/v1/workspaces/{workspaceID}/documents/{documentID}", s.authenticate(nethttp.HandlerFunc(s.getDocument)))
+	mux.Handle("PUT /api/v1/workspaces/{workspaceID}/documents/{documentID}", s.authenticate(nethttp.HandlerFunc(s.updateDocument)))
+	mux.Handle("DELETE /api/v1/workspaces/{workspaceID}/documents/{documentID}", s.authenticate(nethttp.HandlerFunc(s.deleteDocument)))
 	mux.Handle(
 		"POST /api/v1/workspaces/{workspaceID}/invitations",
 		s.authenticate(nethttp.HandlerFunc(s.createWorkspaceInvitation)),
