@@ -16,6 +16,9 @@ import (
 type repository interface {
 	Create(ctx context.Context, name, createdBy string) (Workspace, error)
 	ListByUser(ctx context.Context, userID string) ([]Workspace, error)
+	Get(ctx context.Context, workspaceID, requesterID string) (Workspace, error)
+	Update(ctx context.Context, workspaceID, name, requesterID string) (Workspace, error)
+	Delete(ctx context.Context, workspaceID, requesterID string) error
 	ListMembers(ctx context.Context, workspaceID, requesterID string) ([]Member, error)
 	CreateInvitation(ctx context.Context, invitation Invitation) (Invitation, error)
 	AcceptInvitation(ctx context.Context, tokenHash []byte, userID string) error
@@ -77,6 +80,53 @@ func (s *Service) ListByUser(
 	}
 
 	return workspaces, nil
+}
+
+func (s *Service) Get(ctx context.Context, workspaceID, requesterID string) (Workspace, error) {
+	if !isUUID(workspaceID) {
+		return Workspace{}, ErrInvalidWorkspaceID
+	}
+	if !isUUID(requesterID) {
+		return Workspace{}, ErrInvalidUserID
+	}
+
+	workspace, err := s.repo.Get(ctx, workspaceID, requesterID)
+	if err != nil {
+		return Workspace{}, fmt.Errorf("get workspace: %w", err)
+	}
+	return workspace, nil
+}
+
+func (s *Service) Update(ctx context.Context, workspaceID, name, requesterID string) (Workspace, error) {
+	if !isUUID(workspaceID) {
+		return Workspace{}, ErrInvalidWorkspaceID
+	}
+	if !isUUID(requesterID) {
+		return Workspace{}, ErrInvalidUserID
+	}
+	name = strings.TrimSpace(name)
+	if err := validateName(name); err != nil {
+		return Workspace{}, err
+	}
+
+	workspace, err := s.repo.Update(ctx, workspaceID, name, requesterID)
+	if err != nil {
+		return Workspace{}, fmt.Errorf("update workspace: %w", err)
+	}
+	return workspace, nil
+}
+
+func (s *Service) Delete(ctx context.Context, workspaceID, requesterID string) error {
+	if !isUUID(workspaceID) {
+		return ErrInvalidWorkspaceID
+	}
+	if !isUUID(requesterID) {
+		return ErrInvalidUserID
+	}
+	if err := s.repo.Delete(ctx, workspaceID, requesterID); err != nil {
+		return fmt.Errorf("delete workspace: %w", err)
+	}
+	return nil
 }
 
 func isUUID(value string) bool {

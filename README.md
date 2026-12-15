@@ -26,7 +26,6 @@
 
 ### В разработке
 
-- CRUD для рабочих пространств.
 - NGINX reverse proxy.
 - Frontend.
 - Выделение realtime-компонента в отдельный сервис при появлении архитектурной необходимости.
@@ -60,6 +59,8 @@
 │   ├── config/               # Конфигурация приложения
 │   ├── features/
 │   │   ├── auth/             # Refresh token lifecycle
+│   │   ├── documents/        # Документы и optimistic locking
+│   │   ├── workspaces/       # Workspace, приглашения и участники
 │   │   └── users/            # Пользователи и бизнес-логика
 │   ├── platform/
 │   │   ├── auth/             # JWT infrastructure
@@ -113,6 +114,11 @@ JWT подписывается приватным RSA-ключом, а пров�
 | `POST` | `/api/v1/auth/refresh` | Обновление пары токенов | Public |
 | `POST` | `/api/v1/auth/logout` | Отзыв refresh token family | Public |
 | `GET` | `/api/v1/users/me` | Получение профиля текущего пользователя | Bearer token |
+| `POST` | `/api/v1/workspaces` | Создание workspace | Bearer token; создатель становится owner |
+| `GET` | `/api/v1/workspaces` | Список workspace текущего пользователя | Bearer token |
+| `GET` | `/api/v1/workspaces/{workspaceID}` | Получение workspace | Bearer token; участник workspace |
+| `PUT` | `/api/v1/workspaces/{workspaceID}` | Изменение названия workspace | Bearer token; owner/admin |
+| `DELETE` | `/api/v1/workspaces/{workspaceID}` | Удаление workspace, его документов, участников и приглашений | Bearer token; owner |
 | `POST` | `/api/v1/workspaces/{workspaceID}/invitations` | Создание приглашения с ролью `admin`, `editor` или `viewer` | Bearer token; owner/admin workspace |
 | `POST` | `/api/v1/workspace-invitations/accept` | Принятие приглашения по токену | Bearer token; email аккаунта должен совпадать с приглашением |
 | `DELETE` | `/api/v1/workspaces/{workspaceID}/invitations/{invitationID}` | Отзыв приглашения, которое ещё не приняли | Bearer token; owner/admin workspace |
@@ -128,7 +134,18 @@ JWT подписывается приватным RSA-ключом, а пров�
 
 Токен приглашения возвращается только при создании. В PostgreSQL хранится его SHA-256-хеш; срок действия приглашения — семь дней. При принятии токена пользователь добавляется в workspace с назначенной ролью в одной транзакции.
 
+Нельзя повторно приглашать пользователя, который уже состоит в workspace, или создавать второе активное приглашение на тот же email. Приглашения с истёкшим сроком, уже принятые, отозванные или предназначенные текущим участникам не принимаются; конфликт приглашения возвращается как `409 Conflict`.
+
 Документы начинают с версии `1`. Каждый успешный `PUT` увеличивает версию; клиент передаёт прочитанную версию в `expected_version`. Если документ уже менялся, API отвечает `409 Conflict`, и клиент может перечитать актуальное состояние. Viewer может читать документы, но не создавать, менять или удалять их.
+
+Права в workspace разделены по ролям:
+
+- **owner** может переименовать или удалить workspace, приглашать пользователей с любой доступной ролью и управлять участниками;
+- **admin** может переименовать workspace, приглашать editor/viewer, менять роли и удалять editor/viewer, но не может назначить, изменить или удалить admin;
+- **editor** может создавать, изменять и удалять документы;
+- **viewer** может читать workspace, список участников и документы.
+
+Все участники могут читать workspace, его список участников и документы. Удаление workspace удаляет связанные документы, членства и приглашения.
 
 Realtime-клиент подключается к `.../live` с Bearer token в HTTP-заголовке и получает `document.snapshot`. Для изменения отправляет JSON-сообщение с `type: "update"`, `title`, `content` и `expected_version`. Сервер рассылает `document.updated`, `conflict`, `presence.joined` и `presence.left` через Redis Pub/Sub. Presence обновляется heartbeat-ом и автоматически истекает, если соединение пропало без штатного закрытия.
 
@@ -282,9 +299,9 @@ GitHub Actions дополнительно запускает форматиро�
 - [x] SQL migrations
 - [x] Unit и integration tests
 - [x] GitHub Actions CI
-- [ ] CRUD рабочих пространств
+- [x] CRUD рабочих пространств
 - [x] Изменение ролей участников и их удаление
-- [ ] Полный RBAC
+- [x] RBAC для workspace, участников, приглашений и документов
 - [x] Создание, принятие и отзыв приглашений в workspace
 - [x] CRUD документов
 - [x] Версионирование и защита от перезаписи устаревшей версией

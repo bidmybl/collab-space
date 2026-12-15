@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -126,6 +127,92 @@ func (r *PostgresRepository) ListByUser(
 	}
 
 	return workspaces, nil
+}
+
+func (r *PostgresRepository) Get(ctx context.Context, workspaceID, requesterID string) (Workspace, error) {
+	var workspace Workspace
+	err := r.pool.QueryRow(ctx, `
+		SELECT w.id, w.name, w.created_by, w.created_at, w.updated_at
+		FROM workspaces AS w
+		INNER JOIN workspace_members AS m ON m.workspace_id = w.id
+		WHERE w.id = $1 AND m.user_id = $2
+	`, workspaceID, requesterID).Scan(
+		&workspace.ID,
+		&workspace.Name,
+		&workspace.CreatedBy,
+		&workspace.CreatedAt,
+		&workspace.UpdatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Workspace{}, ErrNotFound
+	}
+	if err != nil {
+		return Workspace{}, fmt.Errorf("get workspace: %w", err)
+	}
+	return workspace, nil
+}
+
+func (r *PostgresRepository) Update(ctx context.Context, workspaceID, name, requesterID string) (Workspace, error) {
+	var workspace Workspace
+	err := r.pool.QueryRow(ctx, `
+		UPDATE workspaces AS w
+		SET name = $3, updated_at = NOW()
+		WHERE w.id = $1 AND EXISTS (
+			SELECT 1 FROM workspace_members AS m
+			WHERE m.workspace_id = w.id AND m.user_id = $2
+			  AND m.role IN ('owner', 'admin')
+		)
+		RETURNING w.id, w.name, w.created_by, w.created_at, w.updated_at
+	`, workspaceID, requesterID, name).Scan(
+		&workspace.ID,
+		&workspace.Name,
+		&workspace.CreatedBy,
+		&workspace.CreatedAt,
+		&workspace.UpdatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Workspace{}, r.workspaceWriteError(ctx, workspaceID, requesterID, RoleOwner, RoleAdmin)
+	}
+	if err != nil {
+		return Workspace{}, fmt.Errorf("update workspace: %w", err)
+	}
+	return workspace, nil
+}
+
+func (r *PostgresRepository) Delete(ctx context.Context, workspaceID, requesterID string) error {
+	command, err := r.pool.Exec(ctx, `
+		DELETE FROM workspaces AS w
+		WHERE w.id = $1 AND EXISTS (
+			SELECT 1 FROM workspace_members AS m
+			WHERE m.workspace_id = w.id AND m.user_id = $2 AND m.role = 'owner'
+		)
+	`, workspaceID, requesterID)
+	if err != nil {
+		return fmt.Errorf("delete workspace: %w", err)
+	}
+	if command.RowsAffected() == 0 {
+		return r.workspaceWriteError(ctx, workspaceID, requesterID, RoleOwner)
+	}
+	return nil
+}
+
+func (r *PostgresRepository) workspaceWriteError(ctx context.Context, workspaceID, requesterID string, allowedRoles ...Role) error {
+	var role Role
+	err := r.pool.QueryRow(ctx, `
+		SELECT role FROM workspace_members WHERE workspace_id = $1 AND user_id = $2
+	`, workspaceID, requesterID).Scan(&role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("check workspace permissions: %w", err)
+	}
+	for _, allowedRole := range allowedRoles {
+		if role == allowedRole {
+			return ErrNotFound
+		}
+	}
+	return ErrForbidden
 }
 
 func (r *PostgresRepository) ListMembers(
@@ -259,6 +346,30 @@ func (r *PostgresRepository) CreateInvitation(
 	if role != RoleOwner && role != RoleAdmin {
 		return Invitation{}, ErrForbidden
 	}
+	if role == RoleAdmin && invitation.Role == RoleAdmin {
+		return Invitation{}, ErrForbidden
+	}
+	var isMember bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM workspace_members AS m
+			INNER JOIN users AS u ON u.id = m.user_id
+			WHERE m.workspace_id = $1 AND LOWER(u.email) = LOWER($2)
+		)
+	`, invitation.WorkspaceID, invitation.Email).Scan(&isMember); err != nil {
+		return Invitation{}, fmt.Errorf("check existing workspace member: %w", err)
+	}
+	if isMember {
+		return Invitation{}, ErrAlreadyMember
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE workspace_invitations
+		SET revoked_at = NOW()
+		WHERE workspace_id = $1 AND LOWER(email) = LOWER($2)
+		  AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at <= NOW()
+	`, invitation.WorkspaceID, invitation.Email); err != nil {
+		return Invitation{}, fmt.Errorf("expire previous workspace invitation: %w", err)
+	}
 
 	const query = `
 		INSERT INTO workspace_invitations (
@@ -285,6 +396,10 @@ func (r *PostgresRepository) CreateInvitation(
 		&invitation.CreatedAt,
 	)
 	if err != nil {
+		var postgresErr *pgconn.PgError
+		if errors.As(err, &postgresErr) && postgresErr.Code == "23505" && postgresErr.ConstraintName == "workspace_invitations_pending_email_idx" {
+			return Invitation{}, ErrInvitationExists
+		}
 		return Invitation{}, fmt.Errorf("create workspace invitation: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -324,6 +439,18 @@ func (r *PostgresRepository) AcceptInvitation(ctx context.Context, tokenHash []b
 	if err != nil {
 		return fmt.Errorf("find invitation recipient: %w", err)
 	}
+	var alreadyMember bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM workspace_members
+			WHERE workspace_id = $1 AND user_id = $2
+		)
+	`, invitation.WorkspaceID, userID).Scan(&alreadyMember); err != nil {
+		return fmt.Errorf("check invitation membership: %w", err)
+	}
+	if alreadyMember {
+		return ErrAlreadyMember
+	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO workspace_members (workspace_id, user_id, role)
 		VALUES ($1, $2, $3)
@@ -349,6 +476,7 @@ func (r *PostgresRepository) RevokeInvitation(ctx context.Context, workspaceID, 
 			SELECT 1 FROM workspace_members AS m
 			WHERE m.workspace_id = i.workspace_id AND m.user_id = $3
 			  AND m.role IN ('owner', 'admin')
+			  AND (m.role = 'owner' OR i.role IN ('editor', 'viewer'))
 		  )
 	`, invitationID, workspaceID, requesterID)
 	if err != nil {

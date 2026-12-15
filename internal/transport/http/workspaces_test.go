@@ -16,6 +16,11 @@ import (
 type fakeWorkspaceCreator struct {
 	createFunc           func(context.Context, string, string) (workspaces.Workspace, error)
 	listByUserFunc       func(context.Context, string) ([]workspaces.Workspace, error)
+	getFunc              func(context.Context, string, string) (workspaces.Workspace, error)
+	updateFunc           func(context.Context, string, string, string) (workspaces.Workspace, error)
+	deleteFunc           func(context.Context, string, string) error
+	createInvitationFunc func(context.Context, string, string, string, workspaces.Role) (workspaces.CreatedInvitation, error)
+	acceptInvitationFunc func(context.Context, string, string) error
 	listMembersFunc      func(context.Context, string, string) ([]workspaces.Member, error)
 	updateMemberRoleFunc func(context.Context, string, string, string, workspaces.Role) error
 	removeMemberFunc     func(context.Context, string, string, string) error
@@ -36,6 +41,27 @@ func (f fakeWorkspaceCreator) ListByUser(
 	return f.listByUserFunc(ctx, userID)
 }
 
+func (f fakeWorkspaceCreator) Get(ctx context.Context, workspaceID, requesterID string) (workspaces.Workspace, error) {
+	if f.getFunc != nil {
+		return f.getFunc(ctx, workspaceID, requesterID)
+	}
+	return workspaces.Workspace{}, errors.New("unexpected get workspace request")
+}
+
+func (f fakeWorkspaceCreator) Update(ctx context.Context, workspaceID, name, requesterID string) (workspaces.Workspace, error) {
+	if f.updateFunc != nil {
+		return f.updateFunc(ctx, workspaceID, name, requesterID)
+	}
+	return workspaces.Workspace{}, errors.New("unexpected update workspace request")
+}
+
+func (f fakeWorkspaceCreator) Delete(ctx context.Context, workspaceID, requesterID string) error {
+	if f.deleteFunc != nil {
+		return f.deleteFunc(ctx, workspaceID, requesterID)
+	}
+	return errors.New("unexpected delete workspace request")
+}
+
 func (f fakeWorkspaceCreator) ListMembers(
 	ctx context.Context,
 	workspaceID string,
@@ -44,17 +70,19 @@ func (f fakeWorkspaceCreator) ListMembers(
 	return f.listMembersFunc(ctx, workspaceID, requesterID)
 }
 
-func (fakeWorkspaceCreator) CreateInvitation(
-	context.Context,
-	string,
-	string,
-	string,
-	workspaces.Role,
-) (workspaces.CreatedInvitation, error) {
+func (f fakeWorkspaceCreator) CreateInvitation(ctx context.Context, workspaceID, email, invitedBy string, role workspaces.Role) (workspaces.CreatedInvitation, error) {
+	if f.createInvitationFunc != nil {
+		return f.createInvitationFunc(ctx, workspaceID, email, invitedBy, role)
+	}
 	return workspaces.CreatedInvitation{}, errors.New("unexpected invitation request")
 }
 
-func (fakeWorkspaceCreator) AcceptInvitation(context.Context, string, string) error { return nil }
+func (f fakeWorkspaceCreator) AcceptInvitation(ctx context.Context, token, userID string) error {
+	if f.acceptInvitationFunc != nil {
+		return f.acceptInvitationFunc(ctx, token, userID)
+	}
+	return nil
+}
 func (fakeWorkspaceCreator) RevokeInvitation(context.Context, string, string, string) error {
 	return nil
 }
@@ -382,6 +410,128 @@ func TestListWorkspaces(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWorkspaceCRUDHandlers(t *testing.T) {
+	const workspaceID = "550e8400-e29b-41d4-a716-446655440000"
+	tokenManager := fakeTokenManager{validateFunc: func(token string) (string, error) {
+		if token != "valid-token" {
+			return "", errors.New("invalid token")
+		}
+		return "owner-id", nil
+	}}
+	service := fakeWorkspaceCreator{
+		getFunc: func(_ context.Context, gotWorkspaceID, requesterID string) (workspaces.Workspace, error) {
+			if gotWorkspaceID != workspaceID || requesterID != "owner-id" {
+				t.Fatalf("get args = (%q, %q)", gotWorkspaceID, requesterID)
+			}
+			return workspaces.Workspace{ID: workspaceID, Name: "Engineering"}, nil
+		},
+		updateFunc: func(_ context.Context, gotWorkspaceID, name, requesterID string) (workspaces.Workspace, error) {
+			if gotWorkspaceID != workspaceID || name != "Platform" || requesterID != "owner-id" {
+				t.Fatalf("update args = (%q, %q, %q)", gotWorkspaceID, name, requesterID)
+			}
+			return workspaces.Workspace{ID: workspaceID, Name: name}, nil
+		},
+		deleteFunc: func(_ context.Context, gotWorkspaceID, requesterID string) error {
+			if gotWorkspaceID != workspaceID || requesterID != "owner-id" {
+				t.Fatalf("delete args = (%q, %q)", gotWorkspaceID, requesterID)
+			}
+			return nil
+		},
+	}
+	server := newServerWithWorkspaces(":8080", fakeDatabase{}, fakeRedis{}, nil, tokenManager, nil, service)
+
+	getRequest := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/"+workspaceID, nil)
+	getRequest.Header.Set("Authorization", "Bearer valid-token")
+	getRecorder := httptest.NewRecorder()
+	server.server.Handler.ServeHTTP(getRecorder, getRequest)
+	if getRecorder.Code != http.StatusOK || !strings.Contains(getRecorder.Body.String(), `"name":"Engineering"`) {
+		t.Fatalf("GET status=%d body=%s", getRecorder.Code, getRecorder.Body.String())
+	}
+
+	updateRequest := httptest.NewRequest(http.MethodPut, "/api/v1/workspaces/"+workspaceID, strings.NewReader(`{"name":"Platform"}`))
+	updateRequest.Header.Set("Authorization", "Bearer valid-token")
+	updateRecorder := httptest.NewRecorder()
+	server.server.Handler.ServeHTTP(updateRecorder, updateRequest)
+	if updateRecorder.Code != http.StatusOK || !strings.Contains(updateRecorder.Body.String(), `"name":"Platform"`) {
+		t.Fatalf("PUT status=%d body=%s", updateRecorder.Code, updateRecorder.Body.String())
+	}
+
+	deleteRequest := httptest.NewRequest(http.MethodDelete, "/api/v1/workspaces/"+workspaceID, nil)
+	deleteRequest.Header.Set("Authorization", "Bearer valid-token")
+	deleteRecorder := httptest.NewRecorder()
+	server.server.Handler.ServeHTTP(deleteRecorder, deleteRequest)
+	if deleteRecorder.Code != http.StatusNoContent {
+		t.Fatalf("DELETE status=%d body=%s", deleteRecorder.Code, deleteRecorder.Body.String())
+	}
+}
+
+func TestWorkspaceCRUDHandlerErrors(t *testing.T) {
+	const workspaceID = "550e8400-e29b-41d4-a716-446655440000"
+	server := newServerWithWorkspaces(":8080", fakeDatabase{}, fakeRedis{}, nil, fakeTokenManager{
+		validateFunc: func(string) (string, error) { return "owner-id", nil },
+	}, nil, fakeWorkspaceCreator{
+		getFunc: func(context.Context, string, string) (workspaces.Workspace, error) {
+			return workspaces.Workspace{}, workspaces.ErrNotFound
+		},
+		updateFunc: func(context.Context, string, string, string) (workspaces.Workspace, error) {
+			return workspaces.Workspace{}, workspaces.ErrForbidden
+		},
+	})
+
+	for _, test := range []struct {
+		method string
+		path   string
+		body   string
+		auth   bool
+		want   int
+	}{
+		{method: http.MethodGet, path: "/api/v1/workspaces/" + workspaceID, auth: true, want: http.StatusNotFound},
+		{method: http.MethodPut, path: "/api/v1/workspaces/" + workspaceID, body: `{"name":"Denied"}`, auth: true, want: http.StatusForbidden},
+		{method: http.MethodGet, path: "/api/v1/workspaces/" + workspaceID, want: http.StatusUnauthorized},
+	} {
+		req := httptest.NewRequest(test.method, test.path, strings.NewReader(test.body))
+		if test.auth {
+			req.Header.Set("Authorization", "Bearer valid")
+		}
+		rec := httptest.NewRecorder()
+		server.server.Handler.ServeHTTP(rec, req)
+		if rec.Code != test.want {
+			t.Errorf("%s %s status=%d, want %d; body=%s", test.method, test.path, rec.Code, test.want, rec.Body.String())
+		}
+	}
+}
+
+func TestInvitationConflictsReturnConflict(t *testing.T) {
+	server := newServerWithWorkspaces(":8080", fakeDatabase{}, fakeRedis{}, nil, fakeTokenManager{
+		validateFunc: func(string) (string, error) { return "550e8400-e29b-41d4-a716-446655440000", nil },
+	}, nil, fakeWorkspaceCreator{
+		createInvitationFunc: func(context.Context, string, string, string, workspaces.Role) (workspaces.CreatedInvitation, error) {
+			return workspaces.CreatedInvitation{}, workspaces.ErrInvitationExists
+		},
+		acceptInvitationFunc: func(context.Context, string, string) error {
+			return workspaces.ErrAlreadyMember
+		},
+	})
+
+	requests := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{method: http.MethodPost, path: "/api/v1/workspaces/550e8400-e29b-41d4-a716-446655440001/invitations", body: `{"email":"member@example.com","role":"viewer"}`},
+		{method: http.MethodPost, path: "/api/v1/workspace-invitations/accept", body: `{"token":"invitation-token"}`},
+	}
+	for _, test := range requests {
+		req := httptest.NewRequest(test.method, test.path, strings.NewReader(test.body))
+		req.Header.Set("Authorization", "Bearer valid")
+		recorder := httptest.NewRecorder()
+		server.server.Handler.ServeHTTP(recorder, req)
+		if recorder.Code != http.StatusConflict {
+			t.Errorf("%s %s status=%d, want %d; body=%s", test.method, test.path, recorder.Code, http.StatusConflict, recorder.Body.String())
+		}
 	}
 }
 

@@ -486,6 +486,7 @@ func TestPostgresRepository_ManageMembers(t *testing.T) {
 	ownerID := createTestUser(t, repo)
 	adminID := createTestUser(t, repo)
 	memberID := createTestUser(t, repo)
+	promotionTargetID := createTestUser(t, repo)
 	workspace, err := repo.Create(ctx, "Member management", ownerID)
 	if err != nil {
 		t.Fatalf("create workspace: %v", err)
@@ -498,12 +499,24 @@ func TestPostgresRepository_ManageMembers(t *testing.T) {
 	})
 	if _, err := repo.pool.Exec(ctx, `
 		INSERT INTO workspace_members (workspace_id, user_id, role)
-		VALUES ($1, $2, 'admin'), ($1, $3, 'viewer')
-	`, workspace.ID, adminID, memberID); err != nil {
+		VALUES ($1, $2, 'admin'), ($1, $3, 'viewer'), ($1, $4, 'viewer')
+	`, workspace.ID, adminID, memberID, promotionTargetID); err != nil {
 		t.Fatalf("add workspace members: %v", err)
 	}
-	if err := repo.UpdateMemberRole(ctx, workspace.ID, memberID, ownerID, RoleEditor); err != nil {
+	if err := repo.UpdateMemberRole(ctx, workspace.ID, promotionTargetID, ownerID, RoleEditor); err != nil {
 		t.Fatalf("owner update member role: %v", err)
+	}
+	if err := repo.UpdateMemberRole(ctx, workspace.ID, promotionTargetID, adminID, RoleAdmin); !errors.Is(err, ErrForbidden) {
+		t.Errorf("admin promotion error = %v, want ErrForbidden", err)
+	}
+	if err := repo.UpdateMemberRole(ctx, workspace.ID, promotionTargetID, adminID, RoleViewer); err != nil {
+		t.Fatalf("admin updates regular member role: %v", err)
+	}
+	if err := repo.UpdateMemberRole(ctx, workspace.ID, promotionTargetID, ownerID, RoleAdmin); err != nil {
+		t.Fatalf("owner promotes member to admin: %v", err)
+	}
+	if err := repo.UpdateMemberRole(ctx, workspace.ID, promotionTargetID, adminID, RoleEditor); !errors.Is(err, ErrForbidden) {
+		t.Errorf("admin changes admin role error = %v, want ErrForbidden", err)
 	}
 	if err := repo.UpdateMemberRole(ctx, workspace.ID, ownerID, ownerID, RoleViewer); !errors.Is(err, ErrForbidden) {
 		t.Errorf("owner role update error = %v, want ErrForbidden", err)
@@ -516,5 +529,234 @@ func TestPostgresRepository_ManageMembers(t *testing.T) {
 	}
 	if err := repo.RemoveMember(ctx, workspace.ID, memberID, adminID); err != nil {
 		t.Fatalf("admin removes regular member: %v", err)
+	}
+}
+
+func TestPostgresRepository_WorkspaceCRUDAndPermissions(t *testing.T) {
+	repo := setupTestRepository(t)
+	ctx := context.Background()
+	ownerID := createTestUser(t, repo)
+	adminID := createTestUser(t, repo)
+	viewerID := createTestUser(t, repo)
+	outsiderID := createTestUser(t, repo)
+	workspace, err := repo.Create(ctx, "Workspace CRUD", ownerID)
+	if err != nil {
+		t.Fatalf("create workspace: %v", err)
+	}
+	t.Cleanup(func() {
+		_, err := repo.pool.Exec(ctx, "DELETE FROM workspaces WHERE id = $1", workspace.ID)
+		if err != nil {
+			t.Errorf("cleanup workspace: %v", err)
+		}
+	})
+	if _, err := repo.pool.Exec(ctx, `
+		INSERT INTO workspace_members (workspace_id, user_id, role)
+		VALUES ($1, $2, 'admin'), ($1, $3, 'viewer')
+	`, workspace.ID, adminID, viewerID); err != nil {
+		t.Fatalf("add workspace members: %v", err)
+	}
+
+	got, err := repo.Get(ctx, workspace.ID, viewerID)
+	if err != nil || got.Name != "Workspace CRUD" {
+		t.Fatalf("get as viewer = %+v, %v", got, err)
+	}
+	if _, err := repo.Get(ctx, workspace.ID, outsiderID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("get as outsider error = %v, want ErrNotFound", err)
+	}
+	updated, err := repo.Update(ctx, workspace.ID, "Renamed workspace", adminID)
+	if err != nil || updated.Name != "Renamed workspace" {
+		t.Fatalf("update as admin = %+v, %v", updated, err)
+	}
+	if _, err := repo.pool.Exec(ctx, `
+		INSERT INTO documents (workspace_id, title, content, created_by, updated_by)
+		VALUES ($1, 'Workspace document', 'content', $2, $2)
+	`, workspace.ID, ownerID); err != nil {
+		t.Fatalf("create workspace document: %v", err)
+	}
+	if _, err := repo.pool.Exec(ctx, `
+		INSERT INTO workspace_invitations (workspace_id, email, invited_by, role, token_hash, expires_at)
+		VALUES ($1, 'pending@example.com', $2, 'viewer', $3, $4)
+	`, workspace.ID, ownerID, []byte("workspace-delete-invitation"), time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("create workspace invitation: %v", err)
+	}
+	if _, err := repo.Update(ctx, workspace.ID, "Unauthorized rename", viewerID); !errors.Is(err, ErrForbidden) {
+		t.Errorf("update as viewer error = %v, want ErrForbidden", err)
+	}
+	if err := repo.Delete(ctx, workspace.ID, adminID); !errors.Is(err, ErrForbidden) {
+		t.Errorf("delete as admin error = %v, want ErrForbidden", err)
+	}
+	if err := repo.Delete(ctx, workspace.ID, ownerID); err != nil {
+		t.Fatalf("delete as owner: %v", err)
+	}
+	if _, err := repo.Get(ctx, workspace.ID, viewerID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("get after deletion error = %v, want ErrNotFound", err)
+	}
+	for _, check := range []struct{ table, query string }{
+		{table: "workspace_members", query: "SELECT count(*) FROM workspace_members WHERE workspace_id = $1"},
+		{table: "documents", query: "SELECT count(*) FROM documents WHERE workspace_id = $1"},
+		{table: "workspace_invitations", query: "SELECT count(*) FROM workspace_invitations WHERE workspace_id = $1"},
+	} {
+		var count int
+		if err := repo.pool.QueryRow(ctx, check.query, workspace.ID).Scan(&count); err != nil {
+			t.Fatalf("count remaining %s: %v", check.table, err)
+		}
+		if count != 0 {
+			t.Errorf("%s count after workspace deletion = %d, want 0", check.table, count)
+		}
+	}
+}
+
+func TestPostgresRepository_InvitationRolePermissions(t *testing.T) {
+	repo := setupTestRepository(t)
+	ctx := context.Background()
+	ownerID := createTestUser(t, repo)
+	adminID := createTestUser(t, repo)
+	workspace, err := repo.Create(ctx, "Invitation permissions", ownerID)
+	if err != nil {
+		t.Fatalf("create workspace: %v", err)
+	}
+	t.Cleanup(func() {
+		_, err := repo.pool.Exec(ctx, "DELETE FROM workspaces WHERE id = $1", workspace.ID)
+		if err != nil {
+			t.Errorf("cleanup workspace: %v", err)
+		}
+	})
+	if _, err := repo.pool.Exec(ctx, `
+		INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1, $2, 'admin')
+	`, workspace.ID, adminID); err != nil {
+		t.Fatalf("add admin: %v", err)
+	}
+	if _, err := repo.CreateInvitation(ctx, Invitation{
+		WorkspaceID: workspace.ID, Email: "admin-invite@example.com", InvitedBy: adminID,
+		Role: RoleAdmin, TokenHash: []byte("admin-invite"), ExpiresAt: time.Now().Add(time.Hour),
+	}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("admin invitation for admin error = %v, want ErrForbidden", err)
+	}
+	adminInvite, err := repo.CreateInvitation(ctx, Invitation{
+		WorkspaceID: workspace.ID, Email: "editor-invite@example.com", InvitedBy: adminID,
+		Role: RoleEditor, TokenHash: []byte("admin-editor-invite"), ExpiresAt: time.Now().Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("admin invitation for editor: %v", err)
+	}
+	if err := repo.RevokeInvitation(ctx, workspace.ID, adminInvite.ID, adminID); err != nil {
+		t.Fatalf("admin revoking editor invitation: %v", err)
+	}
+	invitation, err := repo.CreateInvitation(ctx, Invitation{
+		WorkspaceID: workspace.ID, Email: "owner-admin-invite@example.com", InvitedBy: ownerID,
+		Role: RoleAdmin, TokenHash: []byte("owner-admin-invite"), ExpiresAt: time.Now().Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("owner invitation for admin: %v", err)
+	}
+	if err := repo.RevokeInvitation(ctx, workspace.ID, invitation.ID, adminID); !errors.Is(err, ErrInvitationNotFound) {
+		t.Errorf("admin revoking admin invitation error = %v, want ErrInvitationNotFound", err)
+	}
+	if err := repo.RevokeInvitation(ctx, workspace.ID, invitation.ID, ownerID); err != nil {
+		t.Errorf("owner revoking admin invitation: %v", err)
+	}
+	first, err := repo.CreateInvitation(ctx, Invitation{
+		WorkspaceID: workspace.ID, Email: "duplicate-invite@example.com", InvitedBy: ownerID,
+		Role: RoleViewer, TokenHash: []byte("first-pending-invite"), ExpiresAt: time.Now().Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("create first pending invitation: %v", err)
+	}
+	if _, err := repo.CreateInvitation(ctx, Invitation{
+		WorkspaceID: workspace.ID, Email: "duplicate-invite@example.com", InvitedBy: ownerID,
+		Role: RoleEditor, TokenHash: []byte("second-pending-invite"), ExpiresAt: time.Now().Add(time.Hour),
+	}); !errors.Is(err, ErrInvitationExists) {
+		t.Errorf("duplicate pending invitation error = %v, want ErrInvitationExists", err)
+	}
+	if err := repo.RevokeInvitation(ctx, workspace.ID, first.ID, ownerID); err != nil {
+		t.Errorf("revoke pending invitation: %v", err)
+	}
+	expired, err := repo.CreateInvitation(ctx, Invitation{
+		WorkspaceID: workspace.ID, Email: "expired-invite@example.com", InvitedBy: ownerID,
+		Role: RoleViewer, TokenHash: []byte("expired-pending-invite"), ExpiresAt: time.Now().Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("create invitation that will expire: %v", err)
+	}
+	if _, err := repo.pool.Exec(ctx, `
+		UPDATE workspace_invitations
+		SET created_at = NOW() - INTERVAL '2 hours', expires_at = NOW() - INTERVAL '1 hour'
+		WHERE id = $1
+	`, expired.ID); err != nil {
+		t.Fatalf("expire invitation: %v", err)
+	}
+	if _, err := repo.CreateInvitation(ctx, Invitation{
+		WorkspaceID: workspace.ID, Email: "expired-invite@example.com", InvitedBy: ownerID,
+		Role: RoleEditor, TokenHash: []byte("replacement-after-expiration"), ExpiresAt: time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Errorf("replace expired invitation: %v", err)
+	}
+}
+
+func TestPostgresRepository_InvitationRejectsExistingMember(t *testing.T) {
+	repo := setupTestRepository(t)
+	ctx := context.Background()
+	ownerID := createTestUser(t, repo)
+	memberID := createTestUser(t, repo)
+	workspace, err := repo.Create(ctx, "Existing member invitation", ownerID)
+	if err != nil {
+		t.Fatalf("create workspace: %v", err)
+	}
+	t.Cleanup(func() {
+		_, err := repo.pool.Exec(ctx, "DELETE FROM workspaces WHERE id = $1", workspace.ID)
+		if err != nil {
+			t.Errorf("cleanup workspace: %v", err)
+		}
+	})
+	if _, err := repo.pool.Exec(ctx, `
+		INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1, $2, 'editor')
+	`, workspace.ID, memberID); err != nil {
+		t.Fatalf("add member: %v", err)
+	}
+	var existingEmail string
+	if err := repo.pool.QueryRow(ctx, "SELECT email FROM users WHERE id = $1", memberID).Scan(&existingEmail); err != nil {
+		t.Fatalf("read member email: %v", err)
+	}
+	if _, err := repo.CreateInvitation(ctx, Invitation{
+		WorkspaceID: workspace.ID, Email: existingEmail, InvitedBy: ownerID,
+		Role: RoleViewer, TokenHash: []byte("existing-member-invite"), ExpiresAt: time.Now().Add(time.Hour),
+	}); !errors.Is(err, ErrAlreadyMember) {
+		t.Errorf("invitation for existing member error = %v, want ErrAlreadyMember", err)
+	}
+}
+
+func TestPostgresRepository_AcceptInvitationAfterMembershipIsAdded(t *testing.T) {
+	repo := setupTestRepository(t)
+	ctx := context.Background()
+	ownerID := createTestUser(t, repo)
+	memberID := createTestUser(t, repo)
+	workspace, err := repo.Create(ctx, "Invitation membership race", ownerID)
+	if err != nil {
+		t.Fatalf("create workspace: %v", err)
+	}
+	t.Cleanup(func() {
+		_, err := repo.pool.Exec(ctx, "DELETE FROM workspaces WHERE id = $1", workspace.ID)
+		if err != nil {
+			t.Errorf("cleanup workspace: %v", err)
+		}
+	})
+	var email string
+	if err := repo.pool.QueryRow(ctx, "SELECT email FROM users WHERE id = $1", memberID).Scan(&email); err != nil {
+		t.Fatalf("read member email: %v", err)
+	}
+	tokenHash := []byte("membership-race-invite")
+	if _, err := repo.CreateInvitation(ctx, Invitation{
+		WorkspaceID: workspace.ID, Email: email, InvitedBy: ownerID,
+		Role: RoleViewer, TokenHash: tokenHash, ExpiresAt: time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatalf("create invitation: %v", err)
+	}
+	if _, err := repo.pool.Exec(ctx, `
+		INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1, $2, 'editor')
+	`, workspace.ID, memberID); err != nil {
+		t.Fatalf("add member before invitation acceptance: %v", err)
+	}
+	if err := repo.AcceptInvitation(ctx, tokenHash, memberID); !errors.Is(err, ErrAlreadyMember) {
+		t.Errorf("accept after membership error = %v, want ErrAlreadyMember", err)
 	}
 }
