@@ -52,6 +52,11 @@ func (fakeWorkspaceCreator) CreateInvitation(
 	return workspaces.CreatedInvitation{}, errors.New("unexpected invitation request")
 }
 
+func (fakeWorkspaceCreator) AcceptInvitation(context.Context, string, string) error { return nil }
+func (fakeWorkspaceCreator) RevokeInvitation(context.Context, string, string, string) error {
+	return nil
+}
+
 func TestCreateWorkspace(t *testing.T) {
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 

@@ -62,7 +62,8 @@ jobs:
           psql "$TEST_DATABASE_URL" \
             -v ON_ERROR_STOP=1 \
             -f migrations/000001_init_schema.up.sql \
-            -f migrations/000002_create_refresh_tokens.up.sql
+            -f migrations/000002_create_refresh_tokens.up.sql \
+            -f migrations/000003_create_workspace_invitations.up.sql
 
       - name: Check formatting
         run: test -z "$(gofmt -l .)"

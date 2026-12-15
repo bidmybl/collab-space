@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -245,4 +246,70 @@ func (r *PostgresRepository) CreateInvitation(
 	}
 
 	return invitation, nil
+}
+
+func (r *PostgresRepository) AcceptInvitation(ctx context.Context, tokenHash []byte, userID string) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin acceptance transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+
+	var invitation Invitation
+	err = tx.QueryRow(ctx, `
+		SELECT i.id, i.workspace_id, i.email, i.role
+		FROM workspace_invitations AS i
+		WHERE i.token_hash = $1 AND i.accepted_at IS NULL
+		  AND i.revoked_at IS NULL AND i.expires_at > NOW()
+		FOR UPDATE
+	`, tokenHash).Scan(&invitation.ID, &invitation.WorkspaceID, &invitation.Email, &invitation.Role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrInvitationNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("find invitation: %w", err)
+	}
+
+	var email string
+	err = tx.QueryRow(ctx, `SELECT email FROM users WHERE id = $1`, userID).Scan(&email)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !strings.EqualFold(email, invitation.Email)) {
+		return ErrInvitationNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("find invitation recipient: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO workspace_members (workspace_id, user_id, role)
+		VALUES ($1, $2, $3)
+	`, invitation.WorkspaceID, userID, invitation.Role); err != nil {
+		return fmt.Errorf("add invited workspace member: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE workspace_invitations SET accepted_at = NOW() WHERE id = $1`, invitation.ID); err != nil {
+		return fmt.Errorf("mark invitation accepted: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit acceptance transaction: %w", err)
+	}
+	return nil
+}
+
+func (r *PostgresRepository) RevokeInvitation(ctx context.Context, workspaceID, invitationID, requesterID string) error {
+	command, err := r.pool.Exec(ctx, `
+		UPDATE workspace_invitations AS i
+		SET revoked_at = NOW()
+		WHERE i.id = $1 AND i.workspace_id = $2
+		  AND i.accepted_at IS NULL AND i.revoked_at IS NULL
+		  AND EXISTS (
+			SELECT 1 FROM workspace_members AS m
+			WHERE m.workspace_id = i.workspace_id AND m.user_id = $3
+			  AND m.role IN ('owner', 'admin')
+		  )
+	`, invitationID, workspaceID, requesterID)
+	if err != nil {
+		return fmt.Errorf("revoke invitation: %w", err)
+	}
+	if command.RowsAffected() == 0 {
+		return ErrInvitationNotFound
+	}
+	return nil
 }

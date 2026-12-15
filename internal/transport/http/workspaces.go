@@ -18,6 +18,10 @@ type createWorkspaceInvitationRequest struct {
 	Role  string `json:"role"`
 }
 
+type acceptWorkspaceInvitationRequest struct {
+	Token string `json:"token"`
+}
+
 type workspaceInvitationResponse struct {
 	ID        string    `json:"id"`
 	Email     string    `json:"email"`
@@ -231,4 +235,57 @@ func (s *Server) createWorkspaceInvitation(w nethttp.ResponseWriter, r *nethttp.
 		Role: string(created.Invitation.Role), Token: created.Token,
 		ExpiresAt: created.Invitation.ExpiresAt, CreatedAt: created.Invitation.CreatedAt,
 	})
+}
+
+func (s *Server) acceptWorkspaceInvitation(w nethttp.ResponseWriter, r *nethttp.Request) {
+	var req acceptWorkspaceInvitationRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	userID, ok := r.Context().Value(userIDContextKey).(string)
+	if !ok || userID == "" {
+		writeJSON(w, nethttp.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	if s.workspaceService == nil {
+		writeJSON(w, nethttp.StatusServiceUnavailable, map[string]string{"error": "workspace service unavailable"})
+		return
+	}
+	if err := s.workspaceService.AcceptInvitation(r.Context(), req.Token, userID); err != nil {
+		if errors.Is(err, workspaces.ErrInvalidUserID) {
+			writeJSON(w, nethttp.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		} else if errors.Is(err, workspaces.ErrInvitationNotFound) {
+			writeJSON(w, nethttp.StatusNotFound, map[string]string{"error": err.Error()})
+		} else {
+			slog.Error("failed to accept workspace invitation", "error", err)
+			writeJSON(w, nethttp.StatusInternalServerError, map[string]string{"error": "internal server error"})
+		}
+		return
+	}
+	w.WriteHeader(nethttp.StatusNoContent)
+}
+
+func (s *Server) revokeWorkspaceInvitation(w nethttp.ResponseWriter, r *nethttp.Request) {
+	userID, ok := r.Context().Value(userIDContextKey).(string)
+	if !ok || userID == "" {
+		writeJSON(w, nethttp.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	if s.workspaceService == nil {
+		writeJSON(w, nethttp.StatusServiceUnavailable, map[string]string{"error": "workspace service unavailable"})
+		return
+	}
+	err := s.workspaceService.RevokeInvitation(r.Context(), r.PathValue("workspaceID"), r.PathValue("invitationID"), userID)
+	if err != nil {
+		if errors.Is(err, workspaces.ErrInvalidWorkspaceID) {
+			writeJSON(w, nethttp.StatusBadRequest, map[string]string{"error": err.Error()})
+		} else if errors.Is(err, workspaces.ErrInvitationNotFound) {
+			writeJSON(w, nethttp.StatusNotFound, map[string]string{"error": err.Error()})
+		} else {
+			slog.Error("failed to revoke workspace invitation", "error", err)
+			writeJSON(w, nethttp.StatusInternalServerError, map[string]string{"error": "internal server error"})
+		}
+		return
+	}
+	w.WriteHeader(nethttp.StatusNoContent)
 }

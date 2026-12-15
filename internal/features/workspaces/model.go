@@ -13,6 +13,7 @@ var (
 	ErrInvalidWorkspaceID = errors.New("invalid workspace ID")
 	ErrInvalidEmail       = errors.New("invalid email")
 	ErrInvalidRole        = errors.New("invalid invitation role")
+	ErrInvitationNotFound = errors.New("invitation not found or no longer valid")
 )
 
 type Role string

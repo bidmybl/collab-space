@@ -419,3 +419,63 @@ func TestPostgresRepository_CreateInvitation(t *testing.T) {
 		t.Error("stored token hash does not match")
 	}
 }
+
+func TestPostgresRepository_AcceptInvitation(t *testing.T) {
+	repo := setupTestRepository(t)
+	ctx := context.Background()
+	ownerID := createTestUser(t, repo)
+
+	workspace, err := repo.Create(ctx, "Invitation acceptance", ownerID)
+	if err != nil {
+		t.Fatalf("create workspace: %v", err)
+	}
+	t.Cleanup(func() {
+		_, err := repo.pool.Exec(ctx, "DELETE FROM workspaces WHERE id = $1", workspace.ID)
+		if err != nil {
+			t.Errorf("cleanup workspace: %v", err)
+		}
+	})
+
+	inviteeEmail := fmt.Sprintf("invitee-%d@example.com", time.Now().UnixNano())
+	var inviteeID string
+	if err := repo.pool.QueryRow(ctx, `
+		INSERT INTO users (email, password_hash, display_name)
+		VALUES ($1, 'test-hash', 'Invitee') RETURNING id
+	`, inviteeEmail).Scan(&inviteeID); err != nil {
+		t.Fatalf("create invitee: %v", err)
+	}
+	t.Cleanup(func() {
+		_, err := repo.pool.Exec(ctx, "DELETE FROM users WHERE id = $1", inviteeID)
+		if err != nil {
+			t.Errorf("cleanup invitee: %v", err)
+		}
+	})
+
+	tokenHash := []byte("acceptance-test-token-hash")
+	if _, err := repo.CreateInvitation(ctx, Invitation{
+		WorkspaceID: workspace.ID,
+		Email:       inviteeEmail,
+		InvitedBy:   ownerID,
+		Role:        RoleViewer,
+		TokenHash:   tokenHash,
+		ExpiresAt:   time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatalf("create invitation: %v", err)
+	}
+	if err := repo.AcceptInvitation(ctx, tokenHash, inviteeID); err != nil {
+		t.Fatalf("accept invitation: %v", err)
+	}
+
+	var role Role
+	if err := repo.pool.QueryRow(ctx, `
+		SELECT role FROM workspace_members WHERE workspace_id = $1 AND user_id = $2
+	`, workspace.ID, inviteeID).Scan(&role); err != nil {
+		t.Fatalf("find accepted member: %v", err)
+	}
+	if role != RoleViewer {
+		t.Errorf("accepted role = %q, want %q", role, RoleViewer)
+	}
+	if err := repo.AcceptInvitation(ctx, tokenHash, inviteeID); !errors.Is(err, ErrInvitationNotFound) {
+		t.Errorf("second acceptance error = %v, want ErrInvitationNotFound", err)
+	}
+}

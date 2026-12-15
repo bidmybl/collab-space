@@ -17,6 +17,9 @@ func (f *fakeRepository) CreateInvitation(ctx context.Context, invitation Invita
 	return f.createInvitationFunc(ctx, invitation)
 }
 
+func (f *fakeRepository) AcceptInvitation(context.Context, []byte, string) error         { return nil }
+func (f *fakeRepository) RevokeInvitation(context.Context, string, string, string) error { return nil }
+
 func (f *fakeRepository) Create(
 	ctx context.Context,
 	name string,

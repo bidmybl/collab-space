@@ -18,6 +18,8 @@ type repository interface {
 	ListByUser(ctx context.Context, userID string) ([]Workspace, error)
 	ListMembers(ctx context.Context, workspaceID, requesterID string) ([]Member, error)
 	CreateInvitation(ctx context.Context, invitation Invitation) (Invitation, error)
+	AcceptInvitation(ctx context.Context, tokenHash []byte, userID string) error
+	RevokeInvitation(ctx context.Context, workspaceID, invitationID, requesterID string) error
 }
 type Service struct {
 	repo repository
@@ -152,4 +154,31 @@ func (s *Service) CreateInvitation(
 		return CreatedInvitation{}, fmt.Errorf("create workspace invitation: %w", err)
 	}
 	return CreatedInvitation{Invitation: invitation, Token: token}, nil
+}
+
+func (s *Service) AcceptInvitation(ctx context.Context, token, userID string) error {
+	if strings.TrimSpace(token) == "" {
+		return ErrInvitationNotFound
+	}
+	if !isUUID(userID) {
+		return ErrInvalidUserID
+	}
+	tokenHash := sha256.Sum256([]byte(token))
+	if err := s.repo.AcceptInvitation(ctx, tokenHash[:], userID); err != nil {
+		return fmt.Errorf("accept workspace invitation: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) RevokeInvitation(ctx context.Context, workspaceID, invitationID, requesterID string) error {
+	if !isUUID(workspaceID) || !isUUID(invitationID) {
+		return ErrInvalidWorkspaceID
+	}
+	if !isUUID(requesterID) {
+		return ErrInvalidUserID
+	}
+	if err := s.repo.RevokeInvitation(ctx, workspaceID, invitationID, requesterID); err != nil {
+		return fmt.Errorf("revoke workspace invitation: %w", err)
+	}
+	return nil
 }
