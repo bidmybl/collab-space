@@ -14,9 +14,11 @@ import (
 )
 
 type fakeWorkspaceCreator struct {
-	createFunc      func(context.Context, string, string) (workspaces.Workspace, error)
-	listByUserFunc  func(context.Context, string) ([]workspaces.Workspace, error)
-	listMembersFunc func(context.Context, string, string) ([]workspaces.Member, error)
+	createFunc           func(context.Context, string, string) (workspaces.Workspace, error)
+	listByUserFunc       func(context.Context, string) ([]workspaces.Workspace, error)
+	listMembersFunc      func(context.Context, string, string) ([]workspaces.Member, error)
+	updateMemberRoleFunc func(context.Context, string, string, string, workspaces.Role) error
+	removeMemberFunc     func(context.Context, string, string, string) error
 }
 
 func (f fakeWorkspaceCreator) Create(
@@ -54,6 +56,19 @@ func (fakeWorkspaceCreator) CreateInvitation(
 
 func (fakeWorkspaceCreator) AcceptInvitation(context.Context, string, string) error { return nil }
 func (fakeWorkspaceCreator) RevokeInvitation(context.Context, string, string, string) error {
+	return nil
+}
+
+func (f fakeWorkspaceCreator) UpdateMemberRole(ctx context.Context, workspaceID, memberID, requesterID string, role workspaces.Role) error {
+	if f.updateMemberRoleFunc != nil {
+		return f.updateMemberRoleFunc(ctx, workspaceID, memberID, requesterID, role)
+	}
+	return nil
+}
+func (f fakeWorkspaceCreator) RemoveMember(ctx context.Context, workspaceID, memberID, requesterID string) error {
+	if f.removeMemberFunc != nil {
+		return f.removeMemberFunc(ctx, workspaceID, memberID, requesterID)
+	}
 	return nil
 }
 
@@ -526,5 +541,43 @@ func TestListWorkspaceMembers(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestUpdateWorkspaceMemberRole(t *testing.T) {
+	service := fakeWorkspaceCreator{updateMemberRoleFunc: func(_ context.Context, workspaceID, memberID, requesterID string, role workspaces.Role) error {
+		if workspaceID != "workspace-123" || memberID != "member-456" || requesterID != "user-123" || role != workspaces.RoleEditor {
+			t.Errorf("unexpected update arguments: %s %s %s %s", workspaceID, memberID, requesterID, role)
+		}
+		return nil
+	}}
+	server := newServerWithWorkspaces(":8080", fakeDatabase{}, fakeRedis{}, nil, fakeTokenManager{
+		validateFunc: func(string) (string, error) { return "user-123", nil },
+	}, nil, service)
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/workspaces/workspace-123/members/member-456", strings.NewReader(`{"role":"editor"}`))
+	req.Header.Set("Authorization", "Bearer valid-token")
+	rec := httptest.NewRecorder()
+	server.server.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d; body = %s", rec.Code, http.StatusNoContent, rec.Body.String())
+	}
+}
+
+func TestRemoveWorkspaceMember(t *testing.T) {
+	service := fakeWorkspaceCreator{removeMemberFunc: func(_ context.Context, workspaceID, memberID, requesterID string) error {
+		if workspaceID != "workspace-123" || memberID != "member-456" || requesterID != "user-123" {
+			t.Errorf("unexpected remove arguments: %s %s %s", workspaceID, memberID, requesterID)
+		}
+		return nil
+	}}
+	server := newServerWithWorkspaces(":8080", fakeDatabase{}, fakeRedis{}, nil, fakeTokenManager{
+		validateFunc: func(string) (string, error) { return "user-123", nil },
+	}, nil, service)
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/workspaces/workspace-123/members/member-456", nil)
+	req.Header.Set("Authorization", "Bearer valid-token")
+	rec := httptest.NewRecorder()
+	server.server.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d; body = %s", rec.Code, http.StatusNoContent, rec.Body.String())
 	}
 }

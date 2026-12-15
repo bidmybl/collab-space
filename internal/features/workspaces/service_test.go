@@ -11,6 +11,8 @@ type fakeRepository struct {
 	listByUserFunc       func(ctx context.Context, userID string) ([]Workspace, error)
 	listMembersFunc      func(ctx context.Context, workspaceID, requesterID string) ([]Member, error)
 	createInvitationFunc func(ctx context.Context, invitation Invitation) (Invitation, error)
+	updateMemberRoleFunc func(ctx context.Context, workspaceID, memberID, requesterID string, role Role) error
+	removeMemberFunc     func(ctx context.Context, workspaceID, memberID, requesterID string) error
 }
 
 func (f *fakeRepository) CreateInvitation(ctx context.Context, invitation Invitation) (Invitation, error) {
@@ -19,6 +21,18 @@ func (f *fakeRepository) CreateInvitation(ctx context.Context, invitation Invita
 
 func (f *fakeRepository) AcceptInvitation(context.Context, []byte, string) error         { return nil }
 func (f *fakeRepository) RevokeInvitation(context.Context, string, string, string) error { return nil }
+func (f *fakeRepository) UpdateMemberRole(ctx context.Context, workspaceID, memberID, requesterID string, role Role) error {
+	if f.updateMemberRoleFunc != nil {
+		return f.updateMemberRoleFunc(ctx, workspaceID, memberID, requesterID, role)
+	}
+	return nil
+}
+func (f *fakeRepository) RemoveMember(ctx context.Context, workspaceID, memberID, requesterID string) error {
+	if f.removeMemberFunc != nil {
+		return f.removeMemberFunc(ctx, workspaceID, memberID, requesterID)
+	}
+	return nil
+}
 
 func (f *fakeRepository) Create(
 	ctx context.Context,
@@ -376,5 +390,40 @@ func TestService_ListMembers_RepositoryError(t *testing.T) {
 
 	if !errors.Is(err, repositoryErr) {
 		t.Fatalf("error = %v, want wrapped repository error", err)
+	}
+}
+
+func TestService_UpdateMemberRole(t *testing.T) {
+	const (
+		workspaceID = "550e8400-e29b-41d4-a716-446655440000"
+		memberID    = "550e8400-e29b-41d4-a716-446655440001"
+		requesterID = "550e8400-e29b-41d4-a716-446655440002"
+	)
+	var called bool
+	repo := &fakeRepository{updateMemberRoleFunc: func(_ context.Context, gotWorkspaceID, gotMemberID, gotRequesterID string, role Role) error {
+		called = true
+		if gotWorkspaceID != workspaceID || gotMemberID != memberID || gotRequesterID != requesterID || role != RoleEditor {
+			t.Errorf("unexpected repository arguments: %s %s %s %s", gotWorkspaceID, gotMemberID, gotRequesterID, role)
+		}
+		return nil
+	}}
+	if err := NewService(repo).UpdateMemberRole(context.Background(), workspaceID, memberID, requesterID, RoleEditor); err != nil {
+		t.Fatalf("update member role: %v", err)
+	}
+	if !called {
+		t.Fatal("repository was not called")
+	}
+}
+
+func TestService_UpdateMemberRole_RejectsOwnerRole(t *testing.T) {
+	repo := &fakeRepository{}
+	err := NewService(repo).UpdateMemberRole(context.Background(),
+		"550e8400-e29b-41d4-a716-446655440000",
+		"550e8400-e29b-41d4-a716-446655440001",
+		"550e8400-e29b-41d4-a716-446655440002",
+		RoleOwner,
+	)
+	if !errors.Is(err, ErrInvalidRole) {
+		t.Fatalf("error = %v, want ErrInvalidRole", err)
 	}
 }

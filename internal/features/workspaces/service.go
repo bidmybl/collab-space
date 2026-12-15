@@ -20,6 +20,8 @@ type repository interface {
 	CreateInvitation(ctx context.Context, invitation Invitation) (Invitation, error)
 	AcceptInvitation(ctx context.Context, tokenHash []byte, userID string) error
 	RevokeInvitation(ctx context.Context, workspaceID, invitationID, requesterID string) error
+	UpdateMemberRole(ctx context.Context, workspaceID, memberID, requesterID string, role Role) error
+	RemoveMember(ctx context.Context, workspaceID, memberID, requesterID string) error
 }
 type Service struct {
 	repo repository
@@ -179,6 +181,35 @@ func (s *Service) RevokeInvitation(ctx context.Context, workspaceID, invitationI
 	}
 	if err := s.repo.RevokeInvitation(ctx, workspaceID, invitationID, requesterID); err != nil {
 		return fmt.Errorf("revoke workspace invitation: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) UpdateMemberRole(ctx context.Context, workspaceID, memberID, requesterID string, role Role) error {
+	if !isUUID(workspaceID) {
+		return ErrInvalidWorkspaceID
+	}
+	if !isUUID(memberID) || !isUUID(requesterID) {
+		return ErrInvalidUserID
+	}
+	if role != RoleAdmin && role != RoleEditor && role != RoleViewer {
+		return ErrInvalidRole
+	}
+	if err := s.repo.UpdateMemberRole(ctx, workspaceID, memberID, requesterID, role); err != nil {
+		return fmt.Errorf("update workspace member role: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) RemoveMember(ctx context.Context, workspaceID, memberID, requesterID string) error {
+	if !isUUID(workspaceID) {
+		return ErrInvalidWorkspaceID
+	}
+	if !isUUID(memberID) || !isUUID(requesterID) {
+		return ErrInvalidUserID
+	}
+	if err := s.repo.RemoveMember(ctx, workspaceID, memberID, requesterID); err != nil {
+		return fmt.Errorf("remove workspace member: %w", err)
 	}
 	return nil
 }
