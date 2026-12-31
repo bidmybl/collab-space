@@ -172,7 +172,7 @@ API-клиенты могут продолжать передавать `Authori
 
 ### Требования
 
-- Go 1.27.3+
+- Go 1.27.5+
 - Docker и Docker Compose
 - OpenSSL
 - Make
